@@ -8,10 +8,13 @@ state.  Checklist items use `[x]` = done and `[ ]` = open.  A
 milestone is "done" only when all its items are `[x]` and its
 checkpoint has been demonstrated.  Status summary lives at the bottom.
 
-Verification environment: Debian 12, Python 3.11, pytest; runtime
-dependencies limited to the Python standard library (json, sqlite3,
-ssl, termios, select).  TUI layer must be self-written (stdlib
-`termios`/`tty` and ANSI escapes, no curses dependency).
+Verification environment: Debian 12, Python 3.11.2, pytest 7.2.1;
+runtime dependencies limited to the Python standard library
+(`configparser`, `argparse`, `urllib`, `json`, `sqlite3`, `curses`,
+`html.parser`).  TUI layer uses the standard-library `curses` module
+(no hand-written terminal layer).  Checked on Debian 12 2026-12-19:
+`curses` 2.2 / ncurses 6.4 is provided by `libpython3.11-stdlib` and
+is already installed (no separate Debian package required).
 Live test server: `http://eber/miniflux` with token auth
 (`X-Auth-Token` header; API base `<server-url>/v1`).
 
@@ -19,10 +22,13 @@ Live test server: `http://eber/miniflux` with token auth
 
 ## M0 — Project scaffolding
 
-- [ ] Verify Python 3.11+ and test tooling installed (stdlib json,
-      ssl, sqlite3, termios, select; pytest)
-- [ ] Confirm terminal approach: hand-written terminal layer on
-      stdlib `termios`/`tty` + ANSI escapes (no curses dependency)
+- [ ] Verify Python 3.11+ and standard-library modules installed
+      (`configparser`, `argparse`, `urllib`, `json`, `sqlite3`,
+      `curses`, `html.parser`; pytest).  Check curses availability
+      with `python3 -c 'import curses'`
+- [ ] Confirm terminal approach: standard-library `curses` (on
+      Debian 12 shipped in `libpython3.11-stdlib`; checked installed),
+      no custom raw-mode/ANSI layer
 - [ ] Confirm live test instance reachable and API base path
       (`http://eber/miniflux/v1`, token auth)
 - [ ] Draft README.md, MANUAL.md, MILESTONES.md
@@ -31,27 +37,30 @@ Live test server: `http://eber/miniflux` with token auth
       `COPYING` file — see README "License".
 - [ ] Directory layout under `src/miniread/` as in README architecture
       tree
-- [ ] `pyproject.toml` with console-script entry point + bare
-      Makefile (check, clean, install targets); run from source with
-      `python -m miniread`
-- [ ] CI-style smoke script: `make check` runs the pytest suite
-      (runner propagates failures to the exit code)
+- [ ] `pyproject.toml` (PEP 621) with console-script entry point
+      `miniread = "miniread.main:main"` and a `test` optional extra;
+      no Makefile.  Run from source with `python -m miniread`
+- [ ] Smoke check: `pytest` runs the suite and propagates failures
+      to the exit code; `python -m miniread --help` works
 
-**Checkpoint 0:** `make check` runs and passes on an (empty) test
-suite; `python -m miniread --help` works.
+**Checkpoint 0:** `pytest` runs and passes on an (empty) test suite;
+`python -m miniread --help` works.
 
 ## M1 — Configuration
 
-- [ ] `config.py`: locate and read `~/.config/miniread/config.py`
-      (`$MINIREAD_CONFIG` override); Python config module with
-      documented option names
-- [ ] Validation with useful error messages (unknown keys, bad types)
+- [ ] `config.py`: locate and read `~/.config/miniread/config.ini`
+      (`$MINIREAD_CONFIG` override) using standard-library
+      `configparser` with `interpolation=None` (so `%u` is literal)
+      and inline comment support; sections `[server]`, `[reading]`,
+      `[behaviour]`, `[rendering]`, `[keybindings]`
+- [ ] Validation with useful error messages (unknown sections/keys,
+      bad types)
 - [ ] `api_token_from_file` support (expand `~`, check file mode 0600,
       warn otherwise)
 - [ ] Defaults for all documented options (see MANUAL §5)
-- [ ] Command-line parsing (`-u`, `-t`, `-c`, `--rebuild-cache`,
-      `-v`, `-h`), supporting `-u URL`, `-uURL`, `--url URL`,
-      `--url=URL` and short clusters
+- [ ] Command-line parsing with standard-library `argparse` (`-u`,
+      `-t`, `-c`, `--rebuild-cache`, `-v`, `-h`), accepting `-u URL`,
+      `-uURL`, `--url URL`, `--url=URL`
 - [ ] Unit tests: parsing, defaults, error cases
 
 **Checkpoint 1:** `miniread --dump-url` prints the resolved URL from a
@@ -111,47 +120,47 @@ writes through `/tmp` SQLite databases in tests.  The offline-browsing
 scenario (unreachable server, browse from cache, queue writes, flush
 on reconnect) is exercised once the app shell exists (M5).
 
-## M4 — Terminal foundation
+## M4 — Terminal foundation (curses)
 
-- [ ] `tui/term.py`: raw mode via stdlib `termios`/`tty` with saved
-      state and restore (no `stty` dependency), SIGWINCH handling,
-      sane teardown (`terminal_restore_on_error`, context manager)
-- [ ] Window size via `os.get_terminal_size`/`ioctl(TIOCGWINSZ)` with
-      `$LINES`/`$COLUMNS` and 24x80 fallbacks
-- [ ] ANSI escape output (alt screen, cursor, clear, SGR styling);
-      colour is plain 8-colour ANSI (terminfo-lite is not needed for
-      the used capability set; revisit only if a terminal proves
-      incompatible)
-- [ ] `tui/input.py`: key decoder — printable UTF-8, CSI/SS3
-      sequences (arrows, PgUp/PgDn, Home/End, Insert/Delete, F1-F12,
-      backtab), Ctrl keys, ESC-vs-sequence disambiguation with a
-      50 ms select timeout, graceful degradation for unknown
-      sequences; `read_key` consumes exactly one keypress so buffered
-      input decodes one key at a time
-- [ ] `tui/draw.py`: double-buffered frame output (diff against the
-      previous frame, only changed lines rewritten), SGR-aware
-      clipping, padded lines, status line, scrolling list widget
-- [ ] Test harness: draw layer verified against an in-memory output
-      buffer with exact escape-sequence assertions; `examples/demo_tui.py`
-      exercises the live terminal path
+- [ ] `tui/term.py`: curses initialisation and teardown using
+      `curses.wrapper` or an explicit `initscr`/`endwin` context
+      manager; restore the terminal on every exit path, including
+      errors; configure `curs_set(0)`, `keypad(True)`, colour pairs
+      via `curses.start_color`/`init_pair`, and respect `NO_COLOR`
+- [ ] Window size and resize handling via curses
+      (`getmaxyx`, `KEY_RESIZE`), with sane fallbacks for tiny
+      terminals
+- [ ] `tui/input.py`: key handling via curses `get_wch`/`getch`;
+      normalise curses `KEY_*` constants to internal names
+      (`UP`, `DOWN`, `PGUP`, `PGDN`, `HOME`, `END`, `BACKSPACE`,
+      `F1`–`F12`), handle UTF-8 printable input, Ctrl keys and `ESC`;
+      no hand-written escape-sequence parser or select timeout
+- [ ] `tui/draw.py`: build list, status-line and overlay widgets on
+      curses windows (`newwin`, `addnstr`, `noutrefresh`/`doupdate`)
+      with width clipping, padding and scrolling; no custom
+      double-buffer or ANSI escape output
+- [ ] Test harness: widget/draw tests run against a mock or curses
+      test double; `examples/demo_tui.py` exercises the live curses
+      terminal path
 
 **Checkpoint 4:** TUI unit tests pass; the demo program run under a
 pty (`script -qec`) draws a scrolling list under a reversed header
 with a status line, decodes `j`/`k`/`q` (cursor position shown on the
-status line), repaints only changed lines, and restores the terminal
-on exit.  Resize handling (SIGWINCH flag) is in place; its integration
-into the app loop is exercised in M5.
+status line), and restores the terminal on exit.  Resize handling
+(`KEY_RESIZE`) is in place; its integration into the app loop is
+exercised in M5.
 
 ## M5 — Application shell + feed list
 
 - [ ] `app.py`: screen stack state machine (feedlist → entrylist →
       article → help overlays), shared state (config, api, cache),
-      global keymap dispatch, `Q`/`q` semantics
+      global keymap dispatch, `Q`/`q` semantics; all curses calls
+      stay on the main thread
 - [ ] `ui/feedlist.py`: category/feed rendering per MANUAL §2.1
       (unread counts, error badges, age of last check)
 - [ ] Movement, `ENTER` → entry list, `n` next feed with unread
 - [ ] Refresh single/all with spinner/progress on the status line,
-      run in a background thread, UI stays responsive
+      run in a background thread (`threading`), UI stays responsive
 - [ ] Catch-up (`c`, `C`) with confirmation
 - [ ] Help screen overlay (`?`) generated from the live keymap
 - [ ] Command prompt (`:`) with history + command table (`:quit`,
@@ -184,7 +193,7 @@ double-count unread entries.
 - [ ] Marks: `m`/`r` toggle, `d` read-and-down, `b`/`*` star,
       `n`/`p` next/prev unread, `N`/`P` next/prev feed
 - [ ] `G` fetch full content (server scraper) for the cursor entry
-- [ ] `v` open in browser (spawn, don't block UI)
+- [ ] `v` open in browser (`subprocess.Popen`, don't block UI)
 
 **Checkpoint 6:** end-to-end against the live server under a pty: the
 entry list opens for a feed and browses all three view types (`TAB`
@@ -207,16 +216,15 @@ writes.  Design decisions:
   parameters) with pages written through to the cache; the cache
   serves as the offline fallback, including a local LIKE-search on
   title/url for the search view.
-- MANUAL §2.2 listed `o` both for "open article" and "cycle sort";
-  use `o` to cycle the sort order and `ENTER` to open (M7).  MANUAL
-  will be corrected in M9.
+- MANUAL §2.2 uses `o` to cycle the sort order and `ENTER` to open
+  (M7).
 - The sort cycle includes a local-only "unread" order (unread
   entries first); the server cannot order by unread-ness, so its
   pages are fetched by published_at and sorted locally.
 - Browser commands run through `/bin/sh` with `%u` substitution and
-  POSIX shell quoting, double-forked/started in a new session so the
-  browser is reparented to init (SIGCHLD reaper installed as a
-  backstop).
+  POSIX shell quoting, launched via `subprocess.Popen` in a new
+  session (`start_new_session=True`) so the browser is detached from
+  the UI process.
 - **Cache schema policy (decision for future work):** the cache is
   not deployed anywhere yet and is disposable by design.  There will
   be no database schema migrations — on any incompatible schema
@@ -226,12 +234,13 @@ writes.  Design decisions:
 
 ## M7 — Article view
 
-- [ ] `render.py`: HTML → text renderer (paragraphs, br, lists,
-      nested blockquotes, tables → linearised text, `<pre>` preserved,
-      links → `[n]` markers + numbered footer, images → `[image: alt]`,
-      entity decoding, aggressive whitespace collapsing)
-- [ ] External renderer override (`html_renderer` config) via pipe
-      (HTML goes to the command's stdin via a temp file; non-zero
+- [ ] `render.py`: HTML → text renderer built on standard-library
+      `html.parser.HTMLParser` (paragraphs, br, lists, nested
+      blockquotes, tables → linearised text, `<pre>` preserved, links
+      → `[n]` markers + numbered footer, images → `[image: alt]`,
+      entity decoding via `html.unescape`, whitespace collapsing)
+- [ ] External renderer override (`[rendering] html_renderer` config)
+      via `subprocess` (HTML goes to the command's stdin; non-zero
       exit falls back to the built-in renderer)
 - [ ] `ui/article.py`: pager with header, line and page scrolling,
       wrap at configured width, `SPACE`-at-end → next unread (config)
@@ -256,10 +265,9 @@ and re-renders, `G`/`g` jump to bottom/top, `q` returns to the entry
 list even while a background fetch is still running.  Design
 decisions:
 
-- MANUAL §2.3 listed `b` both for "page up" and "toggle starred";
-  use `b` to toggle the star (the flag actions are uniform across the
-  entry list and the pager) and `PGUP`/`C-b` for page up.  MANUAL
-  corrected with this milestone.
+- MANUAL §2.3 uses `b` to toggle the star (the flag actions are
+  uniform across the entry list and the pager) and `PGUP`/`C-b` for
+  page up.
 - The pager keeps no content of its own: it renders the cached HTML
   of the parent entry list's cursor entry, and its flag actions
   (`m`, `b`) go through the entry list's toggle functions so the
@@ -269,10 +277,9 @@ decisions:
 - Link markers are positioned by scanning the rendered lines for
   `[n]`; the link footer always sits after the body, so the first
   occurrence is the in-text marker.
-- The built-in renderer uses a hand-rolled tolerant tokenizer (no
-  HTML parsing dependency): malformed tags degrade to text, void
-  elements need no close, and `<script>`/`<style>` contents are
-  dropped.
+- The built-in renderer uses `html.parser.HTMLParser` with tolerant
+  error handling: malformed tags degrade to text, void elements need
+  no close, and `<script>`/`<style>` contents are dropped.
 
 ## M8 — Feed management
 
@@ -326,18 +333,19 @@ all feeds stay intact.  Design decisions:
 ## M9 — Polish, scripting, docs
 
 - [ ] Keybinding redefinition in config + macro support
-      (e.g. `keybindings = {("entrylist", "open"): ("o", "RET")}`;
-      simple macro sequences `macros = {"gN": ("ENTER", "m")}`)
+      (e.g. `[keybindings] entrylist.open = o, RET` and
+      `[macros] gN = ENTER, m`)
 - [ ] `:source FILE` Python hook and scripted session commands
-- [ ] Theming: colour pairs for flags, errors, headers; light/dark
-      defaults; respect `NO_COLOR`
+- [ ] Theming: curses colour pairs for flags, errors, headers;
+      light/dark defaults; respect `NO_COLOR`
 - [ ] Performance pass: startup < 200 ms warm, entry list repaints
       < 30 ms for 1000 entries
-- [ ] Crash safety: every fatal path restores the terminal and prints
-      the error
+- [ ] Crash safety: every fatal path restores the terminal (curses
+      teardown) and prints the error
 - [ ] MANUAL.md and README.md updated to match the implementation;
       man page `miniread.1` generated from MANUAL
-- [ ] Full test suite green; integration tests re-run against live server
+- [ ] Full test suite green (`pytest`); integration tests re-run
+      against live server
 
 **Checkpoint 9 (release 0.1):** a new user can install the deps,
 configure one token, read feeds, star, search and catch up —

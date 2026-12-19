@@ -37,9 +37,12 @@ server.
    (feed list, entry metadata, rendered article text) makes list
    screens instant and lets you read already-fetched articles without
    a round trip.  Mutations are written through to the server.
-5. **Small, hackable, Python.**  One language end to end: config
-   files are Python, the UI is programmable, the code is meant to be
-   read and patched.
+5. **Small, hackable, Python.**  One language end to end: the
+   implementation and scripting hooks are Python, configuration is a
+   plain `.ini` file, and the code is meant to be read and patched.
+6. **Prefer existing libraries.**  Use standard-library modules
+   (`configparser`, `argparse`, `urllib`, `json`, `sqlite3`, `curses`,
+   `html.parser`) instead of writing hand-rolled replacements.
 
 ## Screens and core interactions
 
@@ -62,21 +65,21 @@ The full description, including every keybinding, lives in
 
 ## Architecture
 
-miniread is a single Python application built from layered modules:
+miniread is a single Python application built from layered modules
+using the standard library:
 
 ```
 miniread
-├── config.py      configuration loading (Python config file, XDG paths)
-├── options.py     command-line parsing
-├── http.py        minimal HTTP client layer (token auth, typed errors)
+├── config.py      configuration loading (INI file, XDG paths)
+├── options.py     command-line parsing (argparse)
+├── http.py        minimal HTTP client layer (urllib.request, token auth, typed errors)
 ├── api.py         Miniflux REST API bindings (typed accessors)
 ├── cache.py       SQLite cache: entries, feed metadata, pending writes
 ├── render.py      HTML → plain text rendering of article bodies (M7)
 ├── tui/
-│   ├── term.py    terminal control: termios raw mode, ANSI output,
-│   │              SIGWINCH, window size
-│   ├── draw.py    double-buffered drawing: frames, lists, status line
-│   └── input.py   key decoding (CSI/SS3 sequences, UTF-8, meta keys)
+│   ├── term.py    curses setup/teardown, colours, resize handling
+│   ├── draw.py    curses windows: frames, lists, status line
+│   └── input.py   key handling via curses get_wch/getch, key names
 ├── ui/
 │   ├── feedlist.py   the group-buffer screen (M5)
 │   ├── entrylist.py  the article-list screen (M6)
@@ -91,12 +94,15 @@ No modules are implemented yet; the implementation plan lives in
 
 Notes on the major choices:
 
-* **Terminal layer, not curses.**  miniread talks to the terminal
-  directly using Python's standard-library `termios` and `tty` modules
-  for raw mode and writes ANSI escape sequences itself, with `signal`
-  handling for `SIGWINCH` and `os.get_terminal_size`/`ioctl` for
-  window size.  This is exactly the subset of S-Lang that slrn needs;
-  it keeps the dependency footprint at zero.
+* **Terminal layer: curses.**  miniread uses Python's standard-library
+  `curses` module (the ncurses binding) for raw mode, key decoding,
+  resizing, colours and screen drawing, rather than a hand-written
+  terminal layer.  On Debian 12 the module is shipped in
+  `libpython3.11-stdlib` (checked: `curses` 2.2 / ncurses 6.4 is
+  available and already installed); no separate Debian package is
+  required.
+* **Configuration.**  A simple INI file parsed with the
+  standard-library `configparser` module.
 * **HTTP.**  The standard-library HTTP client (`urllib.request` /
   `http.client`, with `ssl` for HTTPS), wrapped in a small request
   helper.  Authentication uses Miniflux API tokens (`X-Auth-Token`
@@ -107,15 +113,19 @@ Notes on the major choices:
   under `$XDG_CACHE_HOME/miniread/cache.db`.  The cache is disposable:
   `miniread --rebuild-cache` recreates it from the API.
 * **Rendering.**  Article bodies arrive as HTML from the API; a small
-  built-in HTML-to-text renderer (paragraphs, lists, links, images as
+  built-in HTML-to-text renderer built on the standard-library
+  `html.parser.HTMLParser` (paragraphs, lists, links, images as
   `[link]` markers, blockquotes) formats them for the pager.  An
   external renderer command can be configured as an override.
 
 ## Requirements
 
-* Python ≥ 3.11 (developed and tested against 3.11 on Debian 12)
-* Standard library only at runtime (HTTP, JSON, SQLite, terminal
-  handling)
+* Python ≥ 3.11 (developed and tested against 3.11.2 on Debian 12)
+* Standard library only at runtime: `configparser`, `argparse`,
+  `urllib`, `json`, `sqlite3`, `curses`, `html.parser`
+* `curses` (standard library; on Debian 12 provided by
+  `libpython3.11-stdlib` — verified installed, no extra package
+  needed)
 * `pytest` ≥ 7 for the test suite
 * A Unix-like OS with a VT100/xterm-compatible terminal.  Miniflux
   server ≥ 2.0 with an API token.
@@ -123,22 +133,26 @@ Notes on the major choices:
 On Debian 12 this is:
 
 ```
-apt install python3 python3-pytest
+apt install python3 python3-venv python3-pip python3-pytest
 ```
 
 ## Build and install
 
-There is nothing to compile to run it — Python is the runtime — but we
-install the package so the `miniread` console script is on `PATH`:
+miniread uses standard Python packaging (`pyproject.toml`) — there is
+no Makefile:
 
 ```
-make            # verify the source tree imports cleanly
-make check      # unit tests + integration tests against a live server
-make install    # install to $prefix (default /usr/local)
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e '.[test]'   # editable install + pytest; provides `miniread`
+pytest                     # unit tests + integration tests against a live server
 ```
 
-Integration tests are skipped unless `MINIREAD_TEST_URL` and
-`MINIREAD_TEST_TOKEN` are set.
+For a non-editable install, use `pip install .` (or `pipx install .`).
+`pyproject.toml` declares the `miniread` console-script entry point
+(`miniread.main:main`), so the installed command is on `PATH` inside
+the virtual environment.  Integration tests are skipped unless
+`MINIREAD_TEST_URL` and `MINIREAD_TEST_TOKEN` are set.
 
 Manual usage from the source tree:
 
@@ -155,20 +169,24 @@ miniread
 
 ## Configuration
 
-A single Python file, `~/.config/miniread/config.py` (see
-[MANUAL.md](MANUAL.md) for the complete reference):
+A single INI file, `~/.config/miniread/config.ini` (see
+[MANUAL.md](MANUAL.md) for the complete reference), parsed with the
+standard-library `configparser`:
 
-```python
-# ~/.config/miniread/config.py
-server_url = "https://miniflux.example.com"
-api_token_from_file = "~/.config/miniread/token"  # or api_token = "…"
-browser = "firefox %u"
-sort_order = "published_at"
-sort_direction = "desc"
+```ini
+# ~/.config/miniread/config.ini
+[server]
+url = https://miniflux.example.com
+api_token_from_file = ~/.config/miniread/token
+
+[reading]
+browser = firefox %u
+sort_order = published_at
+sort_direction = desc
 entry_page_size = 100
-keybindings = {
-    ("entrylist", "open"): ("o", "RET"),
-}
+
+[keybindings]
+entrylist.open = o, RET
 ```
 
 The API token is generated in the Miniflux web UI
@@ -187,10 +205,10 @@ keybindings for the current screen, `R` refreshes all feeds,
 
 ## Testing
 
-Unit tests use `pytest` (`make check`).  Integration tests are skipped
-unless `MINIREAD_TEST_URL` and `MINIREAD_TEST_TOKEN` are set; they
-exercise the API layer against a real Miniflux instance and are
-read-only except for a dedicated test feed.
+Unit tests use `pytest`.  Integration tests are skipped unless
+`MINIREAD_TEST_URL` and `MINIREAD_TEST_TOKEN` are set; they exercise
+the API layer against a real Miniflux instance and are read-only
+except for a dedicated test feed.
 
 ## Status
 

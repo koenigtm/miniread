@@ -179,33 +179,44 @@ help screen always reflects them.
 
 ## 5. Configuration
 
-`~/.config/miniread/config.py` (or `$MINIREAD_CONFIG`).  The API
-token may be inlined or, preferably, read from a file with mode 0600.
+`~/.config/miniread/config.ini` (or `$MINIREAD_CONFIG`).  It is a
+plain INI file read with the standard-library `configparser`
+(`interpolation=None`, so `%u` in the browser command is literal).
+The API token may be inlined or, preferably, read from a file with
+mode 0600.
 
-```python
-# ~/.config/miniread/config.py
-# server
-server_url = "https://miniflux.example.com"
-api_token = "…"                          # or api_token_from_file = "…"
-timeout = 15                             # HTTP timeout, seconds
-# reading
-browser = "xdg-open %u"
-sort_order = "published_at"              # published_at|updated_at|title
-sort_direction = "desc"                  # asc|desc
+```ini
+# ~/.config/miniread/config.ini
+
+[server]
+url = https://miniflux.example.com
+api_token_from_file = ~/.config/miniread/token   # or: api_token = …
+timeout = 15                                     # HTTP timeout, seconds
+
+[reading]
+browser = xdg-open %u
+sort_order = published_at                       # published_at|updated_at|title
+sort_direction = desc                           # asc|desc
 entry_page_size = 100
-open_read_on_next_unread = True          # SPACE at article end advances
-# behaviour
-confirm_catchup = True
-cache_ttl = 300                          # feed list cache, seconds
-# rendering
-text_width = 0                           # 0 = terminal width - margins
-html_renderer = None                     # external renderer command, optional
-# keybindings: keybindings[(SCREEN, ACTION)] = (KEY, …)
-keybindings = {
-    ("entrylist", "open"): ("o", "RET"),
-    ("feedlist", "refresh"): ("R",),
-}
+open_read_on_next_unread = true                 # SPACE at article end advances
+
+[behaviour]
+confirm_catchup = true
+cache_ttl = 300                                 # feed list cache, seconds
+
+[rendering]
+text_width = 0                                  # 0 = terminal width - margins
+html_renderer =                                 # external renderer command, optional
+
+[keybindings]
+# screen.action = key1, key2
+entrylist.open = o, RET
+feedlist.refresh = R
 ```
+
+Booleans accept the usual INI spellings (`true`/`false`, `yes`/`no`,
+`1`/`0`).  Key names in `[keybindings]` are comma-separated; the
+first key is the primary binding.
 
 Environment variables: `MINIREAD_CONFIG`, `XDG_CONFIG_HOME`,
 `XDG_CACHE_HOME` (cache lives in `$XDG_CACHE_HOME/miniread/`),
@@ -224,10 +235,10 @@ the API (the stored schema version only decides when this happens).
 
 | Symptom                              | Fix                                     |
 |--------------------------------------|-----------------------------------------|
-| `connection refused` on start        | check `server_url`; miniflux may live under a sub-path (`http://host/miniflux`) |
+| `connection refused` on start        | check `[server] url`; miniflux may live under a sub-path (`http://host/miniflux`) |
 | `401 Unauthorized`                   | regenerate the API token in the Miniflux web UI; check `api_token_from_file` |
 | feed shows a parsing-error badge     | server-side problem; open the Miniflux web UI for details |
-| garbled display                      | your terminal may lack the used escape sequences; try `TERM=xterm-256color` |
+| garbled display                      | your terminal may lack the used terminfo entry; try `TERM=xterm-256color` |
 | list feels stale                     | `R` to force refresh, or raise `cache_ttl` |
 
 ## 8. Reporting bugs
