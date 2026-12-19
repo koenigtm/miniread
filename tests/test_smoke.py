@@ -47,8 +47,18 @@ def test_version_exits_zero() -> None:
     assert result.stdout.strip() == f"miniread {__version__}"
 
 
-def test_main_without_arguments_returns_zero() -> None:
-    assert main([]) == 0
+def test_main_without_arguments_without_token_returns_2(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    for key in ("MINIREAD_CONFIG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert main([]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.strip().splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("miniread: no API token configured")
 
 
 def test_package_version_is_0_1_0() -> None:

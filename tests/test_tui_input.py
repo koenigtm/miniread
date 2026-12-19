@@ -229,3 +229,33 @@ def test_key_reader_without_window_raises() -> None:
     reader = KeyReader(curses_module=FakeCurses)
     with pytest.raises(RuntimeError):
         reader.read()
+
+class PollWindow:
+    def __init__(self, results: list[object]) -> None:
+        self.results = list(results)
+        self.timeouts: list[int] = []
+        self.wch_calls = 0
+
+    def timeout(self, milliseconds: int) -> None:
+        self.timeouts.append(int(milliseconds))
+
+    def get_wch(self) -> object:
+        self.wch_calls += 1
+        value = self.results.pop(0)
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+
+def test_key_reader_poll_timeout_and_decode_restores_blocking_mode() -> None:
+    window = PollWindow([curses.error("timeout"), "j", -1, curses.KEY_DOWN])
+    reader = KeyReader(window)
+    assert reader.poll(50) is None
+    assert window.timeouts == [50, -1]
+    assert reader.poll(100).name == "j"
+    assert window.timeouts == [50, -1, 100, -1]
+    assert reader.poll(0) is None
+    assert window.timeouts == [50, -1, 100, -1, 0, -1]
+    assert reader.poll(25).name == "DOWN"
+    assert window.timeouts[-2:] == [25, -1]
+

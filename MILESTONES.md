@@ -2,8 +2,8 @@
 
 *Draft, 2026-12-07; M0 complete 2026-12-19, M1 complete
 2026-12-19, M2 complete 2026-12-19, M3 complete 2026-12-19, M4
-complete 2026-12-19.  M5–M10 are open; implementation has not started
-on them yet.*
+complete 2026-12-19, M5 complete 2026-12-19.  M6–M10 are open;
+implementation has not started on them yet.*
 
 Each milestone ends in a **checkpoint**: a demonstrable, verifiable
 state.  Checklist items use `[x]` = done and `[ ]` = open.  A
@@ -212,33 +212,55 @@ wiring `KEY_RESIZE` into the app loop is exercised in M5.
 
 ## M5 — Application shell + feed list
 
-- [ ] `app.py`: screen stack state machine (feedlist → entrylist →
+- [x] `app.py`: screen stack state machine (feedlist → entrylist →
       article → help overlays), shared state (config, api, cache),
       global keymap dispatch, `Q`/`q` semantics; all curses calls
       stay on the main thread
-- [ ] `ui/feedlist.py`: category/feed rendering per MANUAL §2.1
+- [x] `ui/feedlist.py`: category/feed rendering per MANUAL §2.1
       (unread counts, error badges, age of last check)
-- [ ] Movement, `ENTER` → entry list, `n` next feed with unread
-- [ ] Refresh single/all with spinner/progress on the status line,
+- [x] Movement, `ENTER` → entry list, `n` next feed with unread
+- [x] Refresh single/all with spinner/progress on the status line,
       run in a background thread (`threading`), UI stays responsive
-- [ ] Catch-up (`c`, `C`) with confirmation
-- [ ] Help screen overlay (`?`) generated from the live keymap
-- [ ] Command prompt (`:`) with history + command table (`:quit`,
+- [x] Catch-up (`c`, `C`) with confirmation
+- [x] Help screen overlay (`?`) generated from the live keymap
+- [x] Command prompt (`:`) with history + command table (`:quit`,
       `:refresh`, `:catchup`, `:help`, `:source`)
 
-**Checkpoint 5:** end-to-end against the live server under a pty: the
-feed list shows real categories and feeds with unread counts matching
-`GET /v1/feeds/counters` (MyFirstCategory 27 = Ars Technica 20 +
-Hackaday 7, MySecondCategory 18, All 52), `R` refreshes all feeds in
-a background thread with an animated spinner while the UI stays
-responsive, `ENTER` opens the entry list of the feed under the cursor
-(correct entry titles and `N` flags), `?` shows the keymap-generated
-help overlay, `:` accepts commands (e.g. `:quit`), and `Q` exits
-cleanly with the terminal restored (exit 0).  Watchouts: the
-entry-list endpoints return a `{"total": …, "entries": […]}` envelope
-that must be unwrapped; feeds carry their category as a nested
-object, not a `category_id` field; the feed-list header must not
-double-count unread entries.
+**Checkpoint 5 (done, 2026-12-19):** `python3 -m pytest -q` passes
+(`277 passed, 4 skipped`; the live integration tests remain gated by
+`MINIREAD_TEST_URL`/`MINIREAD_TEST_TOKEN`).  End-to-end against the live
+server under a pty with a temporary `XDG_CACHE_HOME` (the existing
+`~/.cache/miniread/cache.db` was not touched).  The live state at the
+start of the run was 3 categories, 4 feeds, 575 unread:
+`GET /v1/feeds/counters` reported Tildes Atom feed 284 (All 284),
+Ars Technica 118 + Hackaday 99 (MyFirstCategory 217), Atlas Obscura 74
+(MySecondCategory 74).  The feed list showed all categories/feeds with
+those counts, error/age badges and a header total of 575 unread without
+double counting; `?` showed the keymap-generated help overlay, `q`
+returned to the feed list, `j` selected Tildes Atom feed, `ENTER`
+opened its entry list (`N` flags and real titles, e.g. `Does anybody
+know about protocols?`; server page `total=284`, 100 entries loaded,
+envelope unwrapped), and `q` returned.  `c` displayed `Catch up feed
+'Tildes Atom feed' (284 unread)? [y/N]` and `n` cancelled (no read
+mutation).  `R` displayed the `| Refreshing all feeds…` spinner while
+running in a background thread; `?` opened help while the refresh HTTP
+request was still blocked, demonstrating the UI stayed responsive, and
+completion showed `Refresh triggered for all feeds — 4 feeds, 575
+unread`.  `:help` was accepted through the command prompt and `Q`
+exited 0 with the terminal restored (`\x1b[?1049l`, `\x1b[?25h`, no
+traceback).  A second live pty run verified `:source FILE` (status
+`live source hook ok`) and `:quit` exiting 0 with the terminal
+restored.  The only live mutation exercised was the checkpoint's
+`PUT /v1/feeds/refresh` (`R`); the asynchronous server refresh fetched
+one new Hackaday entry afterwards, so a follow-up read of
+`GET /v1/feeds/counters` showed Hackaday 100 and total 576 (no entries
+were marked read or starred).  Local pty tests in `tests/test_app_pty.py`
+also run the full flow against an in-process HTTP fixture server,
+including a deliberately blocked refresh request and a temporary cache.
+Watchouts confirmed: the entry-list endpoints return a
+`{"total": …, "entries": […]}` envelope that must be unwrapped; feeds
+carry their category as a nested object, not a `category_id` field;
+the feed-list header must not double-count unread entries.
 
 ## M6 — Entry list
 
@@ -431,7 +453,7 @@ following only MANUAL.md.
 | M2 HTTP + API         | done        | done        |
 | M3 cache              | done        | done        |
 | M4 terminal foundation| done        | done        |
-| M5 shell + feed list  | open        | — |
+| M5 shell + feed list  | done        | done        |
 | M6 entry list         | open        | — |
 | M7 article view       | open        | — |
 | M8 feed management    | open        | — |
@@ -554,3 +576,131 @@ parallel once M0 lands.
     The demo can be verified by checking the header/list/initial status
     text, the alternate-screen enter/leave (`\x1b[?1049h`/`\x1b[?1049l`),
     cursor restoration (`\x1b[?25h`), and exit code 0.
+
+- **M5 application shell + feed list (2026-12-19):**
+  - **Modules/APIs added:** `miniread.app` (`App`, `Screen`, `Binding`,
+    `GLOBAL_BINDINGS`, `ErrorChoiceScreen`, background job helpers),
+    `miniread.ui.command` (`LineEditor`, `InputPrompt`, curses-free and
+    reusable for M8 edit prompts), `miniread.ui.feedlist`
+    (`FeedListScreen`, `FeedListSnapshot`, `format_age`/`align_left_right` and snapshot helpers),
+    `miniread.ui.entrylist` (`EntryListScreen`, `EntrySource`),
+    `miniread.ui.help` (`HelpScreen`, `build_help_lines`).  Added
+    `KeyReader.poll(timeout_ms)` (uses curses' window timeout and
+    restores `timeout(-1)`) and
+    `Client.mark_user_as_read(user_id)` (`PUT
+    /v1/users/{userID}/mark-all-as-read`).
+  - **Screen stack / event loop:** `App` owns the screen stack, shared
+    `config`/`client`/`cache`, status message (error styling), prompt and
+    confirmation state.  `Screen` lifecycle hooks are `on_enter`,
+    `on_resume`, `on_leave`, `on_resize`, `render`, `handle_action`,
+    `command`, `status_text`.  Global bindings are `?` help, `:` command,
+    `q` back one level/quit at root, `Q` quit anywhere (including inside
+    prompts/confirmations as documented for global quit).  A command or
+    confirmation captures keys until resolved; `ESC` cancels.  All
+    curses calls happen in the main loop; background workers only call
+    HTTP/client/cache code and put results on a `queue.Queue`; callbacks
+    run on the main thread when drained.  The loop renders immediately
+    after handling a key (so a quick background refresh still paints a
+    spinner frame), then polls with a 100 ms timeout while jobs are
+    active (blocking timeout when idle).  `KEY_RESIZE`/`RESIZE` invokes
+    `Terminal.handle_resize`, `Frame.resize`, and the current screen's
+    `on_resize` before repainting.  `App.wait_for_background()` is a
+    test/tool helper that joins workers and drains callbacks.
+  - **Keybindings / live help:** defaults live on `Screen.default_bindings`
+    as `Binding(action, keys, description, label=None)`.  `[keybindings]`
+    options of the form `screen.action = keys` are normalised with
+    `normalize_key_name` and validated by `App` at startup; unknown
+    screens/actions/key names raise `ConfigError` (CLI exits 2 with a
+    one-line diagnostic).  Supported screens are `global`, `feedlist`,
+    `entrylist`, `help`.  `App.effective_bindings`/`binding_sections`
+    drive dispatch and the help overlay, so overrides and live map
+    changes appear without restart.  Help is an overlay listing Global
+    keys plus the parent screen's bindings, scrolls with j/k/arrows/
+    PgUp/PgDn/SPACE/g/G/Home/End, closes with `q` (global back) and
+    delegates `:refresh`/`:catchup` to its parent.
+  - **Command prompt:** `LineEditor`/`InputPrompt` supports printable
+    UTF-8 insertion, LEFT/RIGHT/HOME/END, BACKSPACE/DELETE, `C-u`, UP/
+    DOWN history, TAB command-name completion (single match appends a
+    space; multiple matches complete the common prefix), ENTER submit
+    and ESC cancel.  Commands are parsed with `shlex.split`; implemented
+    `:quit`, `:help`, `:refresh [FEED]`, `:catchup [all|feed|category|
+    NAME|ID]`, and `:source FILE`.  `:source` compiles/executes the file
+    in a namespace containing `app`, `state`, `config`, `client`,
+    `cache`, sets the hook's status message if it set one, and reports
+    missing files/syntax/runtime errors as safe one-line status errors.
+    `:source` is available early (M9's scripting hook item remains open
+    for broader polish/documentation).
+  - **Feed list:** loads cached categories/feeds/unread counts
+    synchronously (`(cached)` in header when applicable), starts a
+    background server load (`GET /v1/categories`, `/v1/feeds`,
+    `/v1/feeds/counters`), stores categories/feeds write-through, and
+    computes category unread totals by summing feed counters once
+    (`unreads` keys are strings).  Feeds carry nested `category`
+    objects; rows are sorted by category title then feed title.  Row
+    rendering: category rows bold with `N unread`; feed rows indented
+    four spaces with unread count, age (`now`/`Xm`/`Xh`/`Xd`), or
+    `[feed error]` + `(fetch error ×N)` from parsing errors.  Bindings:
+    j/k/arrows, `ENTER` (feeds open the entry list; categories show a
+    hint), `n` next unread feed (wraps), `R` refresh all (background),
+    `r` refresh selected feed (feed rows only), `c`/`C` catch-up with
+    confirmation (`confirm_catchup` config skip), `1`–`9` category
+    jumps by sorted category order, `g` reload from server.  Catch-up
+    uses `mark_feed_read`/`mark_category_read` or `me()` +
+    `mark_user_as_read(me["id"])` for all, optimistically marks cached
+    entries read (`set_entries_status(..., queue=False)`), then refreshes
+    the snapshot.  Initial connection failure opens `ErrorChoiceScreen`
+    (`y` continue from cache, `n`/`Q` quit); later failures are status
+    errors.  Placeholders `/`, `a`, `A`, `e`, `D`, `x` are dispatched
+    and shown in help with M6/M8 status messages.
+  - **Minimal entry list (M5 stopgap, M6 extension point):** supports
+    feed/category/all/search `EntrySource` kinds; cache page renders
+    first (`(cached)` header) while the server page is fetched in the
+    background, unwrapped (`total`/`entries`) and written through;
+    rows show `*` starred / `-` read / `N` unread flags with feed title,
+    date and UTF-8-clipped title; movement (j/k/arrows/PgUp/PgDn/SPACE/
+    HOME/END), `R`/`:refresh` reload, `q` back.  `ENTER` is a documented
+    M7 stub and `:catchup` an M6 stub.  `_cache_filters`/`_server_fetch`
+    are the hooks M6 should extend for views (`TAB`/`s`), sorting
+    (`o`/`S`), pagination (`limit`/`offset`), marks and search.
+  - **Startup/CLI behavior change:** normal `miniread` invocation now
+    requires an API token (one-line `miniread: no API token configured;
+    …`, exit 2) and a terminal (`miniread: standard input/output is not
+    a terminal`, exit 2); invalid URLs and invalid keybinding configs
+    are one-line exit 2; `KeyboardInterrupt` exits 130; fatal errors
+    print one line and exit 1.  `Terminal` context manager restores the
+    terminal on all paths.  `--dump-url`, `--rebuild-cache`,
+    `--version`, `--help` and broken-config tests remain unchanged.
+    `tests/test_smoke.py::test_main_without_arguments_returns_zero` was
+    replaced by a test asserting exit 2 with the missing-token
+    diagnostic, matching the new startup contract.
+  - **Tests:** `tests/test_app.py` (screen stack, global q/Q, keymap
+    overrides, background jobs/spinner, prompt/confirm/history/completion,
+    :source, error-choice, run loop/resize), `tests/test_feedlist.py`
+    (formatting, snapshots/no double count, cache→server load, navigation,
+    refresh single/all, catch-up feed/category/all, placeholders, error
+    fallback), `tests/test_entrylist.py` (flags, envelope unwrap,
+    cached/offline, navigation, sources, refresh, stubs),
+    `tests/test_help.py` (live keymap, scroll, overrides, delegation),
+    `tests/test_app_pty.py` (real curses under a local pty + fixture HTTP
+    server, blocked-refresh responsiveness and terminal restoration), plus
+    a `mark_user_as_read` API test and `KeyReader.poll` tests.
+  - **Open issues / notes for M6–M9:** pending-write flush from the M3
+    note was not needed for M5's feed-list actions (catch-up calls the
+    server API and directly updates the cache with `queue=False`), so it
+    remains open for M6/M7 when per-entry marks are added (use GET entry
+    + bookmark toggle for star desired state, and prune synced pending
+    rows).  M6 will need to expand `EntryListScreen` and its bindings
+    (config validation already accepts new actions once added to
+    `default_bindings`), reuse `App.start_background`/`EntrySource`, and
+    add offline pending-write handling.  M7 can add an `ArticleScreen`
+    subclass pushed with `App.push_screen`/an `open_article` helper; the
+    entry list's `ENTER` stub is the hook.  M8 can reuse
+    `App.open_prompt`/`LineEditor` (pre-filled initial text already
+    supported) and `App.start_background`; the feed-list placeholders
+    `/a/A/e/D/x` are already wired in the keymap/help.  Existing
+    `Client` CRUD/OPML/refresh methods cover most M8 calls, but cache
+    forget helpers for deleted feeds/categories and an `app_choose`
+    picker still need to be added/verified in M8.  M9 still owns macro
+    support, full keybinding documentation/man page, theming polish,
+    performance, and crash-safety audit (terminal restore is already
+    exercised in pty tests).

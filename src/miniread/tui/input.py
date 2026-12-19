@@ -306,6 +306,55 @@ class KeyReader:
             raw = window.getch()
         return decode_key(raw, curses_module=self._curses)
 
+    def poll(self, timeout_ms: int = 100) -> Key | None:
+        """Wait up to *timeout_ms* for a key; return None on timeout.
+
+        Uses curses' own window timeout (``window.timeout(ms)``) rather than
+        an external selector or escape-sequence parser.  After the call the
+        window is restored to blocking mode (``timeout(-1)``).
+        """
+        window = self.window
+        timeout = getattr(window, "timeout", None)
+        configured = False
+        if callable(timeout):
+            try:
+                timeout(int(timeout_ms))
+                configured = True
+            except Exception:
+                configured = False
+        if not configured:
+            curses_timeout = getattr(self._curses, "timeout", None)
+            if callable(curses_timeout):
+                try:
+                    curses_timeout(int(timeout_ms))
+                except Exception:
+                    pass
+        try:
+            get_wch = getattr(window, "get_wch", None)
+            if callable(get_wch):
+                raw = get_wch()
+            else:
+                raw = window.getch()
+        except curses.error:
+            return None
+        except (EOFError, StopIteration):
+            raise
+        finally:
+            if callable(timeout):
+                try:
+                    timeout(-1)
+                except Exception:
+                    pass
+            curses_timeout = getattr(self._curses, "timeout", None)
+            if callable(curses_timeout):
+                try:
+                    curses_timeout(-1)
+                except Exception:
+                    pass
+        if raw is None or raw == -1:
+            return None
+        return decode_key(raw, curses_module=self._curses)
+
 
 def read_key(window: Any = None, *, curses_module: Any = curses) -> Key:
     """Read one key from *window* (default: ``curses.stdscr``)."""

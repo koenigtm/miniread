@@ -484,3 +484,18 @@ def test_client_raises_http_error_for_non_2xx() -> None:
     assert error.status == 401
     assert error.error_message == "access unauthorized"
     assert "access unauthorized" in str(error)
+
+
+def test_mark_user_as_read_puts_mark_all_as_read_endpoint() -> None:
+    client, transport = make_client(
+        {
+            ("PUT", "/miniflux/v1/users/7/mark-all-as-read"): no_content(),
+        }
+    )
+
+    assert client.mark_user_as_read(7) is None
+    call = transport.calls[-1]
+    assert call["method"] == "PUT"
+    assert call["path"] == "/miniflux/v1/users/7/mark-all-as-read"
+    assert call["body"] is None
+    assert call["headers"]["X-Auth-Token"] == "unit-test-token"

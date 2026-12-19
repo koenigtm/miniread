@@ -253,6 +253,10 @@ class Client:
         """GET /v1/me."""
         return self.http.get_json("/v1/me")
 
+    def mark_user_as_read(self, user_id: int) -> None:
+        """PUT /v1/users/{userID}/mark-all-as-read."""
+        return self.http.put_json(f"/v1/users/{user_id}/mark-all-as-read")
+
     # -- Categories -----------------------------------------------------
 
     def categories(self, *, include_counts: bool = False) -> list[Category]:

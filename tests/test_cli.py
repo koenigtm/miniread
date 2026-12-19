@@ -379,3 +379,66 @@ def test_rebuild_cache_against_http_server(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_normal_invocation_without_token_gives_one_line_error(
+    tmp_path: Path,
+) -> None:
+    result = run_cli(home=tmp_path, env_extra={"XDG_CACHE_HOME": str(tmp_path / "cache")})
+    stderr = assert_one_line_diagnostic(result)
+    assert "no API token" in stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_normal_invocation_with_token_without_tty_gives_one_line_error(
+    tmp_path: Path,
+) -> None:
+    result = run_cli(
+        "-u",
+        "http://127.0.0.1:1",
+        "-t",
+        "test-token",
+        home=tmp_path,
+        env_extra={"XDG_CACHE_HOME": str(tmp_path / "cache")},
+    )
+    stderr = assert_one_line_diagnostic(result)
+    assert "not a terminal" in stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_unknown_keybinding_action_gives_one_line_error_exit_2(
+    tmp_path: Path,
+) -> None:
+    config = write_config(
+        tmp_path / "config.ini",
+        """
+        [server]
+        url = http://127.0.0.1:1
+        api_token = test-token
+
+        [keybindings]
+        feedlist.not_a_real_action = z
+        """,
+    )
+    result = run_cli(
+        "-c",
+        str(config),
+        home=tmp_path,
+        env_extra={"XDG_CACHE_HOME": str(tmp_path / "cache")},
+    )
+    stderr = assert_one_line_diagnostic(result)
+    assert "unknown keybinding action" in stderr
+
+
+def test_invalid_url_gives_one_line_error_exit_2(tmp_path: Path) -> None:
+    result = run_cli(
+        "-u",
+        "not-a-url",
+        "-t",
+        "test-token",
+        home=tmp_path,
+        env_extra={"XDG_CACHE_HOME": str(tmp_path / "cache")},
+    )
+    stderr = assert_one_line_diagnostic(result)
+    assert "url" in stderr.lower() or "scheme" in stderr.lower()
+    assert "Traceback" not in result.stderr
