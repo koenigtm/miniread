@@ -1,50 +1,56 @@
 # miniread — Implementation plan (milestones)
 
-*Draft, 2026-12-07.  All milestones are open: implementation has not
-started yet.*
+*Draft, 2026-12-07; M0 complete 2026-12-19.  M1–M10 are open;
+implementation has not started on them yet.*
 
 Each milestone ends in a **checkpoint**: a demonstrable, verifiable
 state.  Checklist items use `[x]` = done and `[ ]` = open.  A
 milestone is "done" only when all its items are `[x]` and its
 checkpoint has been demonstrated.  Status summary lives at the bottom.
 
-Verification environment: Debian 12, Python 3.11.2, pytest 7.2.1;
+Verified on Debian 12 2026-12-19: Python 3.11.2, pytest 7.2.1;
 runtime dependencies limited to the Python standard library
 (`configparser`, `argparse`, `urllib`, `json`, `sqlite3`, `curses`,
-`html.parser`).  TUI layer uses the standard-library `curses` module
-(no hand-written terminal layer).  Checked on Debian 12 2026-12-19:
-`curses` 2.2 / ncurses 6.4 is provided by `libpython3.11-stdlib` and
-is already installed (no separate Debian package required).
+`html.parser`), all importable.  TUI layer uses the standard-library
+`curses` module (no hand-written terminal layer): `curses` 2.2 /
+ncurses 6.4 is provided by `libpython3.11-stdlib` and is already
+installed (no separate Debian package required).
 Live test server: `http://eber/miniflux` with token auth
-(`X-Auth-Token` header; API base `<server-url>/v1`).
+(`X-Auth-Token` header; API base `<server-url>/v1`), reachable
+2026-12-19 (`GET /v1/me` → 200, user `test`).
 
 ---
 
 ## M0 — Project scaffolding
 
-- [ ] Verify Python 3.11+ and standard-library modules installed
+- [x] Verify Python 3.11+ and standard-library modules installed
       (`configparser`, `argparse`, `urllib`, `json`, `sqlite3`,
       `curses`, `html.parser`; pytest).  Check curses availability
       with `python3 -c 'import curses'`
-- [ ] Confirm terminal approach: standard-library `curses` (on
+- [x] Confirm terminal approach: standard-library `curses` (on
       Debian 12 shipped in `libpython3.11-stdlib`; checked installed),
       no custom raw-mode/ANSI layer
-- [ ] Confirm live test instance reachable and API base path
+- [x] Confirm live test instance reachable and API base path
       (`http://eber/miniflux/v1`, token auth)
-- [ ] Draft README.md, MANUAL.md, MILESTONES.md
-- [ ] License decision: **none**.  The code is 100% AI-generated and
+- [x] Draft README.md, MANUAL.md, MILESTONES.md
+- [x] License decision: **none**.  The code is 100% AI-generated and
       does not attract copyright; all license headers removed and no
       `COPYING` file — see README "License".
-- [ ] Directory layout under `src/miniread/` as in README architecture
-      tree
-- [ ] `pyproject.toml` (PEP 621) with console-script entry point
+- [x] Directory layout under `src/miniread/` as in README architecture
+      tree (M0 creates the package root with `__init__.py`,
+      `__main__.py` and `main.py`; the remaining modules are added by
+      their respective milestones)
+- [x] `pyproject.toml` (PEP 621) with console-script entry point
       `miniread = "miniread.main:main"` and a `test` optional extra;
       no Makefile.  Run from source with `python -m miniread`
-- [ ] Smoke check: `pytest` runs the suite and propagates failures
+- [x] Smoke check: `pytest` runs the suite and propagates failures
       to the exit code; `python -m miniread --help` works
 
-**Checkpoint 0:** `pytest` runs and passes on an (empty) test suite;
-`python -m miniread --help` works.
+**Checkpoint 0 (done, 2026-12-19):** `PYTHONPATH=src python3 -m pytest`
+runs the 5-test smoke suite green (`tests/test_smoke.py`), and
+`PYTHONPATH=src python3 -m miniread --help` prints usage and exits 0
+(`--version` prints `miniread 0.1.0`); the smoke suite also checks the
+`pyproject.toml` metadata and console-script entry point.
 
 ## M1 — Configuration
 
@@ -366,7 +372,7 @@ following only MANUAL.md.
 
 | Milestone | Status  | Checkpoint |
 |-----------|---------|------------|
-| M0 scaffolding        | open        | — |
+| M0 scaffolding        | done        | done        |
 | M1 configuration      | open        | — |
 | M2 HTTP + API         | open        | — |
 | M3 cache              | open        | — |
