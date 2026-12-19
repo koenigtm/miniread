@@ -1,4 +1,4 @@
-"""End-to-end CLI tests for M1 configuration handling."""
+"""End-to-end CLI tests for M1 configuration handling and M3 cache rebuild."""
 
 from __future__ import annotations
 
@@ -6,14 +6,20 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from miniread import __version__
+from miniread.cache import Cache
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
+FIXTURES = ROOT / "tests" / "fixtures"
 
 
 def run_cli(
@@ -22,7 +28,12 @@ def run_cli(
     env_extra: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
-    for key in ("MINIREAD_CONFIG", "XDG_CONFIG_HOME", "BROWSER"):
+    for key in (
+        "MINIREAD_CONFIG",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "BROWSER",
+    ):
         env.pop(key, None)
     env["HOME"] = str(home)
     path = str(SRC)
@@ -257,8 +268,114 @@ def test_missing_explicit_config_gives_one_line_error_exit_2(
     assert str(missing) in stderr
 
 
-def test_rebuild_cache_flag_is_accepted(tmp_path: Path) -> None:
+def test_rebuild_cache_without_token_gives_one_line_error(tmp_path: Path) -> None:
     result = run_cli("--rebuild-cache", home=tmp_path)
 
-    assert result.returncode == 0
-    assert result.stderr == ""
+    stderr = assert_one_line_diagnostic(result)
+    assert "no API token" in stderr
+
+
+def test_rebuild_cache_with_unreachable_server_gives_one_line_error(
+    tmp_path: Path,
+) -> None:
+    result = run_cli(
+        "--rebuild-cache",
+        "-u",
+        "http://127.0.0.1:1",
+        "-t",
+        "test-token",
+        home=tmp_path,
+    )
+
+    stderr = assert_one_line_diagnostic(result)
+    assert "127.0.0.1" in stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_rebuild_cache_against_http_server(tmp_path: Path) -> None:
+    routes = {
+        "/v1/categories": "categories.json",
+        "/v1/feeds": "feeds.json",
+        "/v1/entries": "entries.json",
+    }
+    calls: list[dict[str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlsplit(self.path)
+            calls.append(
+                {
+                    "path": parsed.path,
+                    "query": parsed.query,
+                    "token": self.headers.get("X-Auth-Token"),
+                }
+            )
+            fixture = routes.get(parsed.path)
+            if fixture is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = (FIXTURES / fixture).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        env = {"XDG_CACHE_HOME": str(tmp_path / "xdg-cache")}
+        result = run_cli(
+            "--rebuild-cache",
+            "-u",
+            f"http://127.0.0.1:{port}",
+            "-t",
+            "test-token",
+            home=tmp_path,
+            env_extra=env,
+        )
+
+        assert result.returncode == 0
+        assert result.stderr == ""
+        assert "cache rebuilt: 2 categories, 2 feeds, 2 entries" in result.stdout
+        assert {call["path"] for call in calls} == set(routes)
+        assert all(call["token"] == "test-token" for call in calls)
+        entries_call = next(call for call in calls if call["path"] == "/v1/entries")
+        query = urllib.parse.parse_qs(entries_call["query"])
+        assert query == {
+            "status": ["read", "unread"],
+            "limit": ["1000"],
+            "offset": ["0"],
+        }
+
+        cache_path = tmp_path / "xdg-cache" / "miniread" / "cache.db"
+        with Cache(cache_path) as cache:
+            assert len(cache.categories()) == 2
+            assert len(cache.feeds()) == 2
+            assert len(cache.entries()) == 2
+
+        # Running rebuild again is idempotent (no duplicate rows).
+        second = run_cli(
+            "--rebuild-cache",
+            "-u",
+            f"http://127.0.0.1:{port}",
+            "-t",
+            "test-token",
+            home=tmp_path,
+            env_extra=env,
+        )
+        assert second.returncode == 0
+        with Cache(cache_path) as cache:
+            assert len(cache.categories()) == 2
+            assert len(cache.feeds()) == 2
+            assert len(cache.entries()) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

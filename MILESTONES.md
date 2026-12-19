@@ -1,8 +1,8 @@
 # miniread — Implementation plan (milestones)
 
 *Draft, 2026-12-07; M0 complete 2026-12-19, M1 complete
-2026-12-19, M2 complete 2026-12-19.  M3–M10 are open;
-implementation has not started on them yet.*
+2026-12-19, M2 complete 2026-12-19, M3 complete 2026-12-19.  M4–M10
+are open; implementation has not started on them yet.*
 
 Each milestone ends in a **checkpoint**: a demonstrable, verifiable
 state.  Checklist items use `[x]` = done and `[ ]` = open.  A
@@ -119,24 +119,38 @@ feed counters unchanged).  A wrong token raises `ApiError` (subclass of
 
 ## M3 — Cache
 
-- [ ] `cache.py`: schema v1 — feeds, categories, entries (metadata +
+- [x] `cache.py`: schema v1 — feeds, categories, entries (metadata +
       content), `schema_version` table; disposable by design (WAL mode)
-- [ ] Write-through of API reads (bulk upserts in transactions);
+- [x] Write-through of API reads (bulk upserts in transactions);
       invalidation via `cache_clear` / `rebuild_cache`
-- [ ] Optimistic local updates for read/star with pending-write queue
+- [x] Optimistic local updates for read/star with pending-write queue
       (`cache_pending_*`; retry-on-reconnect wiring lands with the
       app shell in M5)
-- [ ] `--rebuild-cache` implementation
-- [ ] Unread counters computed from the cache
+- [x] `--rebuild-cache` implementation
+- [x] Unread counters computed from the cache
       (`cache_unread_counts`; the `GET /v1/feeds/counters` refresh
       lands with M5's feed list)
-- [ ] Unit tests: CRUD, filters, upserts, counters, pending queue,
+- [x] Unit tests: CRUD, filters, upserts, counters, pending queue,
       rebuild idempotence
 
-**Checkpoint 3:** cache round-trips feeds, entries, flags and pending
-writes through `/tmp` SQLite databases in tests.  The offline-browsing
-scenario (unreachable server, browse from cache, queue writes, flush
-on reconnect) is exercised once the app shell exists (M5).
+**Checkpoint 3 (done, 2026-12-19):** `python3 -m pytest -q` passes the
+unit suite (`149 passed, 4 skipped`; the 4 live tests are gated by
+`MINIREAD_TEST_URL`/`MINIREAD_TEST_TOKEN`).  `tests/test_cache.py`
+round-trips categories, feeds, entries, content, flags and pending
+writes through `/tmp` SQLite databases (WAL mode, schema v1), covering
+CRUD, filters/search/pagination, upserts, counters, optimistic updates,
+pending-queue lifecycle, clear, outdated/corrupt schema recreation and
+rebuild idempotence.  `--rebuild-cache` is verified by `tests/test_cli.py`
+against an in-process HTTP fixture server (and a one-line error exit 2
+for a missing token or unreachable server) and against the live
+instance: `PYTHONPATH=src python3 -m miniread --rebuild-cache -u
+http://eber/miniflux -t <token>` rebuilt 3 categories, 4 feeds and 580
+entries (575 unread), and all 4 live integration tests pass, including
+`test_live_rebuild_cache_matches_server` (cache counters match
+`GET /v1/feeds/counters`; second rebuild is idempotent).  The
+offline-browsing scenario (unreachable server, browse from cache, queue
+writes, flush on reconnect) is exercised once the app shell exists
+(M5).
 
 ## M4 — Terminal foundation (curses)
 
@@ -387,7 +401,7 @@ following only MANUAL.md.
 | M0 scaffolding        | done        | done        |
 | M1 configuration      | done        | done        |
 | M2 HTTP + API         | done        | done        |
-| M3 cache              | open        | — |
+| M3 cache              | done        | done        |
 | M4 terminal foundation| open        | — |
 | M5 shell + feed list  | open        | — |
 | M6 entry list         | open        | — |
@@ -400,3 +414,42 @@ Ordering rationale: M1–M3 give a testable, headless data plane;
 M4–M7 are the vertical slice that makes it a reader; M8–M9 round it
 out to a release.  M2 and M4 are independent and can be developed in
 parallel once M0 lands.
+
+## Findings / open issues
+
+- **M3 cache (2026-12-19):**
+  - `--rebuild-cache` now performs a real rebuild and requires an API
+    token and reachable server: without a token it prints
+    `miniread: no API token configured; …` and exits 2; network/API/cache
+    failures print a single `miniread: …` line on stderr and exit 2 (no
+    traceback).  The M1 placeholder test expecting exit 0 with no config
+    was replaced accordingly.
+  - Cache read helpers return dictionaries in Miniflux API shape
+    (categories, feeds with nested `category`, entries with nested
+    `feed`), so UI code can share live/cached rendering.  Entries store
+    metadata + HTML content; `update_entry_content` replaces scraped
+    content without queueing pending writes.
+  - Optimistic flag updates (`update_entry_flags`,
+    `set_entry_read`, `set_entry_starred`, `set_entries_status`) update
+    the cached entry immediately and enqueue/coalesce pending writes.
+    `store_entries` re-applies unsynced pending writes so a server
+    refresh cannot clobber local optimistic state before it is flushed.
+  - Pending-write retry/flush remains open for M5 (as planned).  Status
+    writes can be replayed idempotently with `PUT /v1/entries`; starred
+    writes are desired-state values (`"1"`/`"0"`) but Miniflux exposes
+    only the toggle endpoint `PUT /v1/entries/{id}/bookmark`, so the M5
+    flush must GET the entry and toggle only when the current star flag
+    differs from `PendingWrite.desired_starred`.
+  - `pending_mark_synced` records `synced_at` and keeps the row (excluded
+    from default `pending_list`/`pending_count`); M5 should either remove
+    synced rows after a successful flush or prune them to keep the queue
+    bounded.  `pending_mark_error` records attempts/last_error for retry
+    diagnostics.
+  - `cache_unread_counts` / `Cache.unread_counts()` computes totals per
+    feed and category from cached entries (using the feed's category as a
+    fallback); cached `feed_count`/`total_unread` fields from
+    `?counts=true` are preserved but not used for computed counters.
+  - Live instance on 2026-12-19 held 3 categories, 4 feeds and 580 entries
+    (575 unread); rebuild fetched all entries in one page (`limit=1000`).
+    `SCHEMA_VERSION = 1`; version mismatches and corrupt cache files are
+    dropped and recreated automatically (no migrations).

@@ -12,10 +12,12 @@ star value in a ``finally`` block.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
 from miniread.api import ApiError, Client, HttpError
+from miniread.cache import Cache, rebuild_cache
 
 pytestmark = pytest.mark.skipif(
     not (
@@ -167,3 +169,41 @@ def test_checkpoint2_flip_read_and_star_verify_and_restore(
     restored = live_client.entry(entry_id)
     assert restored["status"] == original_status
     assert restored["starred"] is original_starred
+
+
+def test_live_rebuild_cache_matches_server(
+    live_client: Client, tmp_path: Path
+) -> None:
+    with Cache(tmp_path / "cache.db") as cache:
+        stats = rebuild_cache(live_client, cache, page_size=1000)
+        categories = cache.categories()
+        feeds = cache.feeds()
+        entries = cache.entries()
+
+        assert stats.categories == len(categories) > 0
+        assert stats.feeds == len(feeds) > 0
+        assert stats.entries == len(entries)
+        assert all(entry["feed"]["id"] == entry["feed_id"] for entry in entries)
+        assert all(entry["content"] is not None for entry in entries)
+
+        counts = cache.unread_counts()
+        unread_feed_ids = {
+            entry["feed_id"] for entry in entries if entry["status"] == "unread"
+        }
+        assert counts.total == sum(
+            1 for entry in entries if entry["status"] == "unread"
+        )
+        assert set(counts.feeds) == unread_feed_ids
+
+        counters = live_client.feed_counters()
+        server_unread = sum(
+            int(value) for value in counters.get("unreads", {}).values()
+        )
+        assert counts.total == server_unread
+
+        # Rebuild is idempotent.
+        second = rebuild_cache(live_client, cache, page_size=1000)
+        assert second == stats
+        assert len(cache.categories()) == stats.categories
+        assert len(cache.feeds()) == stats.feeds
+        assert len(cache.entries()) == stats.entries
