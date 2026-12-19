@@ -1,7 +1,8 @@
 # miniread — Implementation plan (milestones)
 
-*Draft, 2026-12-07; M0 complete 2026-12-19.  M1–M10 are open;
-implementation has not started on them yet.*
+*Draft, 2026-12-07; M0 complete 2026-12-19, M1 complete
+2026-12-19.  M2–M10 are open; implementation has not started on them
+yet.*
 
 Each milestone ends in a **checkpoint**: a demonstrable, verifiable
 state.  Checklist items use `[x]` = done and `[ ]` = open.  A
@@ -54,25 +55,29 @@ runs the 5-test smoke suite green (`tests/test_smoke.py`), and
 
 ## M1 — Configuration
 
-- [ ] `config.py`: locate and read `~/.config/miniread/config.ini`
+- [x] `config.py`: locate and read `~/.config/miniread/config.ini`
       (`$MINIREAD_CONFIG` override) using standard-library
       `configparser` with `interpolation=None` (so `%u` is literal)
       and inline comment support; sections `[server]`, `[reading]`,
       `[behaviour]`, `[rendering]`, `[keybindings]`
-- [ ] Validation with useful error messages (unknown sections/keys,
+- [x] Validation with useful error messages (unknown sections/keys,
       bad types)
-- [ ] `api_token_from_file` support (expand `~`, check file mode 0600,
+- [x] `api_token_from_file` support (expand `~`, check file mode 0600,
       warn otherwise)
-- [ ] Defaults for all documented options (see MANUAL §5)
-- [ ] Command-line parsing with standard-library `argparse` (`-u`,
+- [x] Defaults for all documented options (see MANUAL §5)
+- [x] Command-line parsing with standard-library `argparse` (`-u`,
       `-t`, `-c`, `--rebuild-cache`, `-v`, `-h`), accepting `-u URL`,
       `-uURL`, `--url URL`, `--url=URL`
-- [ ] Unit tests: parsing, defaults, error cases
+- [x] Unit tests: parsing, defaults, error cases
 
-**Checkpoint 1:** `miniread --dump-url` prints the resolved URL from a
-config file; a broken config (bad type, syntax error, unknown option)
-produces a one-line `miniread: …` diagnostic with exit code 2, not a
-traceback.
+**Checkpoint 1 (done, 2026-12-19):** `PYTHONPATH=src python3 -m pytest`
+runs 110 tests green, including config parsing/defaults/validation,
+token-file handling and CLI option forms.  `miniread --dump-url -c
+<file>` prints the configured URL and exits 0 (`-u`/`--url` overrides
+config); with a broken config (bad type, missing section header,
+unknown option) it prints a single-line `miniread: …` diagnostic on
+stderr and exits 2, with no traceback.  `--version` and `--help` work
+with a broken config present.
 
 ## M2 — HTTP + API layer
 
@@ -373,7 +378,7 @@ following only MANUAL.md.
 | Milestone | Status  | Checkpoint |
 |-----------|---------|------------|
 | M0 scaffolding        | done        | done        |
-| M1 configuration      | open        | — |
+| M1 configuration      | done        | done        |
 | M2 HTTP + API         | open        | — |
 | M3 cache              | open        | — |
 | M4 terminal foundation| open        | — |

@@ -1,37 +1,48 @@
 """Command-line entry point for miniread.
 
-M0 provides only the option skeleton: ``--help`` and ``--version``.  The
-full option set, configuration loading and application startup are added
-in M1 and later milestones.
+M1 loads and validates the configuration and implements ``--dump-url``.
+``--rebuild-cache`` is parsed here and is wired to the cache in M3; the
+curses application starts in M5.
 """
 
 from __future__ import annotations
 
-import argparse
+import os
+import sys
 from collections.abc import Sequence
 
-from . import __version__
+from .config import ConfigError, load_config
+from .options import PROGRAM, build_parser, parse_args
 
-PROGRAM = "miniread"
-
-
-def build_parser() -> argparse.ArgumentParser:
-    """Return the top-level argument parser."""
-    parser = argparse.ArgumentParser(
-        prog=PROGRAM,
-        description="Console client for the Miniflux feed reader.",
-    )
-    parser.add_argument(
-        "-v",
-        "--version",
-        action="version",
-        version=f"%(prog)s {__version__}",
-    )
-    return parser
+__all__ = ["PROGRAM", "build_parser", "main"]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run miniread and return a process exit status."""
-    parser = build_parser()
-    parser.parse_args(argv)
+    args = parse_args(argv)
+
+    try:
+        config = load_config(
+            args.config,
+            env=os.environ,
+            warn=lambda message: print(
+                f"{PROGRAM}: warning: {' '.join(message.split())}",
+                file=sys.stderr,
+            ),
+            token=args.token,
+            url=args.url,
+        )
+    except ConfigError as exc:
+        print(f"{PROGRAM}: {' '.join(str(exc).split())}", file=sys.stderr)
+        return 2
+
+    if args.dump_url:
+        print(config.server.url)
+        return 0
+
+    if args.rebuild_cache:
+        # M3 wires this to cache rebuild; M1 only recognises the option.
+        return 0
+
+    # M5 will start the application shell here.
     return 0
