@@ -1,8 +1,9 @@
 # miniread — Implementation plan (milestones)
 
 *Draft, 2026-12-07; M0 complete 2026-12-19, M1 complete
-2026-12-19, M2 complete 2026-12-19, M3 complete 2026-12-19.  M4–M10
-are open; implementation has not started on them yet.*
+2026-12-19, M2 complete 2026-12-19, M3 complete 2026-12-19, M4
+complete 2026-12-19.  M5–M10 are open; implementation has not started
+on them yet.*
 
 Each milestone ends in a **checkpoint**: a demonstrable, verifiable
 state.  Checklist items use `[x]` = done and `[ ]` = open.  A
@@ -154,33 +155,60 @@ writes, flush on reconnect) is exercised once the app shell exists
 
 ## M4 — Terminal foundation (curses)
 
-- [ ] `tui/term.py`: curses initialisation and teardown using
+- [x] `tui/term.py`: curses initialisation and teardown using
       `curses.wrapper` or an explicit `initscr`/`endwin` context
       manager; restore the terminal on every exit path, including
       errors; configure `curs_set(0)`, `keypad(True)`, colour pairs
       via `curses.start_color`/`init_pair`, and respect `NO_COLOR`
-- [ ] Window size and resize handling via curses
+- [x] Window size and resize handling via curses
       (`getmaxyx`, `KEY_RESIZE`), with sane fallbacks for tiny
       terminals
-- [ ] `tui/input.py`: key handling via curses `get_wch`/`getch`;
+- [x] `tui/input.py`: key handling via curses `get_wch`/`getch`;
       normalise curses `KEY_*` constants to internal names
       (`UP`, `DOWN`, `PGUP`, `PGDN`, `HOME`, `END`, `BACKSPACE`,
       `F1`–`F12`), handle UTF-8 printable input, Ctrl keys and `ESC`;
       no hand-written escape-sequence parser or select timeout
-- [ ] `tui/draw.py`: build list, status-line and overlay widgets on
+- [x] `tui/draw.py`: build list, status-line and overlay widgets on
       curses windows (`newwin`, `addnstr`, `noutrefresh`/`doupdate`)
       with width clipping, padding and scrolling; no custom
       double-buffer or ANSI escape output
-- [ ] Test harness: widget/draw tests run against a mock or curses
+- [x] Test harness: widget/draw tests run against a mock or curses
       test double; `examples/demo_tui.py` exercises the live curses
       terminal path
 
-**Checkpoint 4:** TUI unit tests pass; the demo program run under a
-pty (`script -qec`) draws a scrolling list under a reversed header
-with a status line, decodes `j`/`k`/`q` (cursor position shown on the
-status line), and restores the terminal on exit.  Resize handling
-(`KEY_RESIZE`) is in place; its integration into the app loop is
-exercised in M5.
+**Checkpoint 4 (done, 2026-12-19):** `python3 -m pytest -q` passes the
+unit suite (`219 passed, 4 skipped`; the 4 live integration tests are
+still gated by `MINIREAD_TEST_URL`/`MINIREAD_TEST_TOKEN`).  The new
+`tests/test_tui_term.py`, `tests/test_tui_input.py`,
+`tests/test_tui_draw.py` and `tests/test_demo_tui.py` exercise the
+curses layer with fake modules and windows: `Terminal` setup/teardown
+on normal, body-exception and failed-setup paths, unsupported
+`curs_set(0)` ignored, colour pairs/`NO_COLOR`, `window_size` and
+`KEY_RESIZE` fallbacks (including 1x1 and 0x0 screens), key
+normalisation (special keys, F1–F12, printable UTF-8, Ctrl keys,
+ESC/TAB/ENTER/BACKSPACE, `get_wch` plus `getch` fallback), display-width
+clipping/padding, scrolling lists, reversed header and status line,
+frame layout degradation on tiny terminals, and centered overlay
+window creation.  The live demo verifies the curses path under a pty:
+
+```
+printf 'jjkkq' | TERM=xterm-256color script -qec \
+  "PYTHONPATH=src python3 examples/demo_tui.py" /tmp/opencode/demo.out
+```
+
+exits 0.  The captured transcript contains the alternate-screen entry
+(`\x1b[?1049h`), reversed header (`miniread M4 curses demo — j/k move,
+q quit`), rows `Entry 01`…`Entry 22` and the status line `Cursor 1/60
+(j/k move, q quit)`; the `j`/`k` keypresses update the status cursor
+(`Cursor 2/60` full repaint, then incremental cell updates `3`, `2`,
+`1` on subsequent moves), and `q` exits cleanly with the cursor
+restored (`\x1b[?25h`) and the alternate screen left
+(`\x1b[?1049l`).  A delayed-input run
+(`(sleep 0.2; printf j; sleep 0.15; printf j; sleep 0.15; printf k;
+sleep 0.15; printf q; sleep 0.1) | TERM=xterm-256color script -qec …`)
+also exits 0 with the same terminal restore.  Resize handling
+(`Terminal.handle_resize`/`resize`, `Frame.resize`) is unit-tested;
+wiring `KEY_RESIZE` into the app loop is exercised in M5.
 
 ## M5 — Application shell + feed list
 
@@ -402,7 +430,7 @@ following only MANUAL.md.
 | M1 configuration      | done        | done        |
 | M2 HTTP + API         | done        | done        |
 | M3 cache              | done        | done        |
-| M4 terminal foundation| open        | — |
+| M4 terminal foundation| done        | done        |
 | M5 shell + feed list  | open        | — |
 | M6 entry list         | open        | — |
 | M7 article view       | open        | — |
@@ -453,3 +481,76 @@ parallel once M0 lands.
     (575 unread); rebuild fetched all entries in one page (`limit=1000`).
     `SCHEMA_VERSION = 1`; version mismatches and corrupt cache files are
     dropped and recreated automatically (no migrations).
+
+- **M4 terminal foundation (2026-12-19):**
+  - Public API is in `miniread.tui.term` (`Terminal`, `run_in_terminal`,
+    `window_size`, `Size`, `Colors`/`ColorPair`, `setup_colors`,
+    `no_color_requested`, `is_resize_key`), `miniread.tui.input` (`Key`,
+    `decode_key`, `normalize_key_name`, `key_name`, `KeyReader`,
+    `read_key`) and `miniread.tui.draw` (`Frame`, `ScrollableList`,
+    `ListRow`, `draw_text`/`draw_header`/`draw_status`/`draw_frame`,
+    `char_width`/`display_width`/`clip_text`/`fit_text`,
+    `create_window`/`create_centered_window`), re-exported from
+    `miniread.tui`.
+  - **Key-name convention for M5–M9:** canonical names are uppercase
+    named keys (`UP`, `DOWN`, `LEFT`, `RIGHT`, `PGUP`, `PGDN`, `HOME`,
+    `END`, `BACKSPACE`, `DELETE`, `INSERT`, `TAB`, `BTAB`, `RESIZE`,
+    `MOUSE`, `F1`–`F12`), `"ENTER"` for Return/Enter, `"ESC"`, and
+    `"SPACE"` for the space bar (with `Key.char == " "`); printable UTF-8
+    characters use themselves as the name and `Key.char`; control keys
+    are `C-a`…`C-z` (lowercase letter, e.g. `C-b`).  MANUAL.md uses both
+    `ENTER` and `RET`; `normalize_key_name()` accepts `RET`/`RETURN`/
+    `ENTER` (and `PgUp`/`PgDn`, `Esc`, `Space`, `C-b`/`Ctrl-b`/`^b`,
+    case-insensitive for multi-character names) and maps them to the
+    canonical names.  M5/M6/M7/M9 keymap code should normalise config
+    tokens with it and dispatch on `Key.name` (a `Key` also compares
+    equal to its name string).  Prompts/line editors should use
+    `Key.char`/`Key.text` for printable input, including `SPACE`.
+  - **Curses input caveats:** `get_wch()` is preferred and returns
+    printable UTF-8 directly (fallback `getch()` handles ASCII/control
+    bytes and test doubles); ncurses decodes arrows/function keys via
+    `keypad(True)`.  `Terminal` calls `curs_set(0)` best-effort,
+    `curses.set_escdelay(25)` so a lone ESC is delivered promptly
+    (`ESCDELAY_MS`), and `locale.setlocale(LC_ALL, "")` before
+    `initscr()` so UTF-8 is decoded/displayed.  `0x08` and `0x7f` both
+    normalise to `BACKSPACE`; `\t` to `TAB`; `\r`/`\n` and `KEY_ENTER`
+    to `ENTER`; `\x1b` to `ESC`.  Consequently `C-h`, `C-i`, `C-j`, `C-m`
+    are not distinct from `BACKSPACE`/`TAB`/`ENTER`; `\x03` is mapped
+    to `C-c` if received, but in cbreak mode Ctrl-C normally
+    raises `KeyboardInterrupt` (the demo catches it and exits 130 with
+    the terminal restored).
+  - **Terminal/colours/resize:** `Terminal` is an explicit
+    `initscr`/`endwin` context manager that calls `endwin` on every exit
+    path (body exception, setup failure after `initscr`), hides the
+    cursor with unsupported-terminal fallback, sets `keypad(True)`,
+    enables `noecho`/`cbreak`, and builds colour pairs only when
+    `has_colors()` is true and `NO_COLOR` is unset/empty (per
+    no-color.org); `use_default_colors()` failures fall back to
+    `COLOR_BLACK` backgrounds and failed pairs are skipped.  `Colors.attr()`
+    returns `0` when disabled.  `window_size()` uses `getmaxyx` with
+    `LINES`/`COLUMNS` env then 24x80 fallbacks and clamps to at least
+    1x1.  `KEY_RESIZE` decodes to `RESIZE`; M5's app loop should call
+    `term.handle_resize(key)` (clears screen + `update_lines_cols`,
+    returns True for resize) and then `frame.resize()` before repainting.
+    `Frame` creates header/body/status child windows via `newwin` and
+    degrades on tiny terminals (1 row: header only; 2 rows: header +
+    status; 3+ rows: body rows-2); refresh uses per-window
+    `noutrefresh()` + `curses.doupdate()`.  All curses calls should stay
+    on the main thread.
+  - **Drawing/UTF-8:** `draw_text`/`ScrollableList.render` clip and pad by
+    display width using `unicodedata` (wide East Asian = 2 cells,
+    combining marks = 0; control chars/newlines sanitised to spaces) and
+    write with `addnstr`, swallowing `curses.error` at boundaries.
+    `ScrollableList` items may be `str`, `ListRow(text, attr)` or
+    `(text, attr)`; `render()` pads/clears unused rows by default (pass
+    `pad=False` only when stale-row clearing is handled elsewhere).
+    `Key` and `draw_frame`/`Frame` use no ANSI escape output; the box
+    frame uses Unicode box-drawing characters (curses' ACS constants are
+    not exposed by this Python build).
+  - **PTY verification note:** under `script -qec`, curses optimises
+    repaints, so changed status cells (e.g. cursor digit `3`, `2`, `1`)
+    may appear without the full `Cursor N/60` string after the initial
+    paint; this is expected curses diff behaviour, not missing redraws.
+    The demo can be verified by checking the header/list/initial status
+    text, the alternate-screen enter/leave (`\x1b[?1049h`/`\x1b[?1049l`),
+    cursor restoration (`\x1b[?25h`), and exit code 0.
