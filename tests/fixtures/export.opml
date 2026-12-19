@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0" xmlns:miniflux="https://miniflux.app/opml">
+    <head>
+        <title>Miniflux</title>
+        <dateCreated>Thu, 18 Dec 2026 12:00:00 UTC</dateCreated>
+    </head>
+    <body>
+        <outline text="All">
+            <outline type="rss" text="Example Feed" title="Example Feed" xmlUrl="https://example.com/feed.xml" htmlUrl="https://example.com"/>
+        </outline>
+    </body>
+</opml>

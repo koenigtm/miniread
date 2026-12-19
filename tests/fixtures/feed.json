@@ -1,0 +1,19 @@
+{
+  "id": 11,
+  "user_id": 7,
+  "feed_url": "https://example.com/feed.xml",
+  "site_url": "https://example.com",
+  "title": "Example Feed (updated)",
+  "description": "Representative fixture feed.",
+  "checked_at": "2026-12-18T12:00:00Z",
+  "next_check_at": "2026-12-18T13:00:00Z",
+  "parsing_error_message": "",
+  "parsing_error_count": 0,
+  "disabled": false,
+  "category": {
+    "id": 2,
+    "title": "Reading",
+    "user_id": 7,
+    "hide_globally": false
+  }
+}

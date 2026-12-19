@@ -1,0 +1,54 @@
+[
+  {
+    "id": 11,
+    "user_id": 7,
+    "feed_url": "https://example.com/feed.xml",
+    "site_url": "https://example.com",
+    "title": "Example Feed",
+    "description": "Representative fixture feed.",
+    "checked_at": "2026-12-18T12:00:00Z",
+    "next_check_at": "2026-12-18T13:00:00Z",
+    "etag_header": "",
+    "last_modified_header": "",
+    "parsing_error_message": "",
+    "parsing_error_count": 0,
+    "disabled": false,
+    "category": {
+      "id": 1,
+      "title": "All",
+      "user_id": 7,
+      "hide_globally": false
+    },
+    "icon": {
+      "feed_id": 11,
+      "icon_id": 1,
+      "external_icon_id": "fixture-icon"
+    }
+  },
+  {
+    "id": 12,
+    "user_id": 7,
+    "feed_url": "https://example.org/rss",
+    "site_url": "https://example.org",
+    "title": "Another Feed",
+    "description": "Second representative fixture feed.",
+    "checked_at": "2026-12-18T12:05:00Z",
+    "next_check_at": "2026-12-18T13:05:00Z",
+    "etag_header": "",
+    "last_modified_header": "",
+    "parsing_error_message": "",
+    "parsing_error_count": 1,
+    "disabled": false,
+    "category": {
+      "id": 2,
+      "title": "Reading",
+      "user_id": 7,
+      "hide_globally": false
+    },
+    "icon": {
+      "feed_id": 12,
+      "icon_id": 2,
+      "external_icon_id": "fixture-icon-2"
+    }
+  }
+]

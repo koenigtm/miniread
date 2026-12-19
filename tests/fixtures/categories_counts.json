@@ -1,0 +1,18 @@
+[
+  {
+    "id": 1,
+    "title": "All",
+    "user_id": 7,
+    "hide_globally": false,
+    "feed_count": 1,
+    "total_unread": 1
+  },
+  {
+    "id": 2,
+    "title": "Reading",
+    "user_id": 7,
+    "hide_globally": false,
+    "feed_count": 1,
+    "total_unread": 0
+  }
+]

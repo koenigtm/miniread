@@ -1,8 +1,8 @@
 # miniread — Implementation plan (milestones)
 
 *Draft, 2026-12-07; M0 complete 2026-12-19, M1 complete
-2026-12-19.  M2–M10 are open; implementation has not started on them
-yet.*
+2026-12-19, M2 complete 2026-12-19.  M3–M10 are open;
+implementation has not started on them yet.*
 
 Each milestone ends in a **checkpoint**: a demonstrable, verifiable
 state.  Checklist items use `[x]` = done and `[ ]` = open.  A
@@ -81,34 +81,41 @@ with a broken config present.
 
 ## M2 — HTTP + API layer
 
-- [ ] `http.py`: request helper over the standard-library HTTP client
+- [x] `http.py`: request helper over the standard-library HTTP client
       (`urllib.request`/`http.client`, `ssl` for HTTPS) — base URL
       join (sub-path deployments like `/miniflux`), `X-Auth-Token`
       header, JSON body encode/decode via `json`, timeouts, error
       typing (`HttpError`/`ApiError`/`NetworkError`/`TimeoutError`).
       JSON object keys are handled consistently in one place
-- [ ] `api.py`: typed wrappers with a `Client` object (base URL,
+- [x] `api.py`: typed wrappers with a `Client` object (base URL,
       token, timeout) for: me, categories (CRUD + feeds + entries),
       feeds (CRUD, counters, refresh), entries (list + single, batch
       status update, bookmark, save, fetch-content), OPML export
-- [ ] Query-parameter builder for the entry filters supported by the
+- [x] Query-parameter builder for the entry filters supported by the
       server: `status`, `order`, `direction`, `limit`, `offset`,
       `feed_id`, `category_id`, `starred`, `search`, `before`,
       `after`, `before_entry_id`, `after_entry_id` (percent-encoding)
-- [ ] Batch entry status update (`PUT /v1/entries`)
-- [ ] Pagination: covered by `limit`/`offset` params; generator
+- [x] Batch entry status update (`PUT /v1/entries`)
+- [x] Pagination: covered by `limit`/`offset` params; generator
       helper deferred to M6 where the entry list consumes it
-- [ ] Unit tests against recorded live-server fixtures (injectable
+- [x] Unit tests against recorded live-server fixtures (injectable
       request function)
-- [ ] Integration tests against the live instance (gated by
+- [x] Integration tests against the live instance (gated by
       `MINIREAD_TEST_URL`/`MINIREAD_TEST_TOKEN`; mutate one entry's
       status/star and restore both)
 
-**Checkpoint 2:** headless program against the live server lists feeds
-("Ars Technica" et al.), fetches a page of entries, flips one entry's
-status to read and stars it, verifies both server-side with follow-up
-GETs, and restores the original state.  A wrong token raises
-`HttpError` 401.
+**Checkpoint 2 (done, 2026-12-19):** unit suite
+`python3 -m pytest -q` is green (133 passed, 3 integration tests
+skipped without env).  Against the live instance
+(`MINIREAD_TEST_URL=http://eber/miniflux`, token in
+`MINIREAD_TEST_TOKEN`), `python3 -m pytest tests/test_integration.py -v`
+passes its 3 live tests: a headless client lists feeds ("Ars Technica",
+"Atlas Obscura - Latest Places", "Hackaday", "Tildes Atom feed"),
+fetches unread entries, marks the newest unread entry read and toggles
+its star, verifies both via follow-up `GET /v1/entries/{id}`, then
+restores the original unread/unstarred state (verified by a final GET;
+feed counters unchanged).  A wrong token raises `ApiError` (subclass of
+`HttpError`) with status 401 and `access unauthorized`, read-only.
 
 ## M3 — Cache
 
@@ -379,7 +386,7 @@ following only MANUAL.md.
 |-----------|---------|------------|
 | M0 scaffolding        | done        | done        |
 | M1 configuration      | done        | done        |
-| M2 HTTP + API         | open        | — |
+| M2 HTTP + API         | done        | done        |
 | M3 cache              | open        | — |
 | M4 terminal foundation| open        | — |
 | M5 shell + feed list  | open        | — |
