@@ -2,8 +2,9 @@
 
 *Draft, 2026-12-07; M0 complete 2026-12-19, M1 complete
 2026-12-19, M2 complete 2026-12-19, M3 complete 2026-12-19, M4
-complete 2026-12-19, M5 complete 2026-12-19.  M6–M10 are open;
-implementation has not started on them yet.*
+complete 2026-12-19, M5 complete 2026-12-19, M6 complete
+2026-12-20.  M7–M10 are open; implementation has not started on them
+yet.*
 
 Each milestone ends in a **checkpoint**: a demonstrable, verifiable
 state.  Checklist items use `[x]` = done and `[ ]` = open.  A
@@ -264,35 +265,35 @@ the feed-list header must not double-count unread entries.
 
 ## M6 — Entry list
 
-- [ ] `ui/entrylist.py`: line rendering per MANUAL §2.2 (flags,
+- [x] `ui/entrylist.py`: line rendering per MANUAL §2.2 (flags,
       feed, date, title; truncation to width, UTF-8-aware)
-- [ ] Views: unread only / all / starred only (`TAB`, `s`), search
+- [x] Views: unread only / all / starred only (`TAB`, `s`), search
       view (`/`, server-side `search` param)
-- [ ] Sorting: order + direction cycling (`o`, `S`), both via API
+- [x] Sorting: order + direction cycling (`o`, `S`), both via API
       params and locally within a page
-- [ ] Pagination with `limit`/`offset` (page size from config), plus
+- [x] Pagination with `limit`/`offset` (page size from config), plus
       "load more" on scroll past the end
-- [ ] Marks: `m`/`r` toggle, `d` read-and-down, `b`/`*` star,
+- [x] Marks: `m`/`r` toggle, `d` read-and-down, `b`/`*` star,
       `n`/`p` next/prev unread, `N`/`P` next/prev feed
-- [ ] `G` fetch full content (server scraper) for the cursor entry
-- [ ] `v` open in browser (`subprocess.Popen`, don't block UI)
+- [x] `G` fetch full content (server scraper) for the cursor entry
+- [x] `v` open in browser (`subprocess.Popen`, don't block UI)
 
-**Checkpoint 6:** end-to-end against the live server under a pty: the
-entry list opens for a feed and browses all three view types (`TAB`
-unread↔all, `s` starred, plus the `/` search view driven by the
-server-side `search` param); `m` (mark read) and `b` (star) flip on
-the newest entry of the Tildes feed and are verified server-side via
-the API (`read`, `starred: true`) with an empty pending-write queue;
-after a full restart the unread view drops to 51/52 and the all view
-shows the entry with the `*` flag — cache and server agree.
-Exercise under the pty: `d` (read-and-down, session `d` flag), `G`
-(server scraper; report "no content returned" when the server cannot
-scrape an entry, return scraped content otherwise), `v` (browser
-spawned without blocking, `true %u` test browser) and `N` (entry list
-replaced with the next feed with unread).  Exercise the offline path:
-with an unreachable server the list falls back to the cache
-("(cached)" in the header) and flag toggles are queued as pending
-writes.  Design decisions:
+**Checkpoint 6 (done 2026-12-20):** end-to-end against the live server
+under a pty: the entry list opened for the Tildes feed and browsed all
+three view types (`TAB` unread↔all loaded 100-entry pages from totals
+300/305, `s` starred loaded 1, `TAB` returned to unread, plus the `/`
+search view for "Hydroelectric dams" finding entry 410594); `m` (mark
+read) and `b` (star) flipped that entry and were verified server-side
+via the API (`status=read`, `starred=true`), in the temp cache
+(`status='read'`, `starred=1`) and with an empty unsynced pending
+queue; `v` with `:browser true %u` reported the opening status without
+blocking; `G` fetched full content; `N` changed to another feed;
+`q` + `Q` exited 0 cleanly.  The target entry was restored to
+unread/unstarred on the server afterwards.  `d` (read-and-down,
+session `d` flag), pagination/load-more, offline cache fallback and
+pending-write queue/reconnect flush are covered by the local pty
+fixture and unit tests (`tests/test_app_pty.py`,
+`tests/test_entrylist.py`).  Design decisions:
 
 - The entry list is server-driven (views/sort/pagination are API
   parameters) with pages written through to the cache; the cache
@@ -454,7 +455,7 @@ following only MANUAL.md.
 | M3 cache              | done        | done        |
 | M4 terminal foundation| done        | done        |
 | M5 shell + feed list  | done        | done        |
-| M6 entry list         | open        | — |
+| M6 entry list         | done        | done |
 | M7 article view       | open        | — |
 | M8 feed management    | open        | — |
 | M9 polish + release   | open        | — |
@@ -704,3 +705,55 @@ parallel once M0 lands.
     support, full keybinding documentation/man page, theming polish,
     performance, and crash-safety audit (terminal restore is already
     exercised in pty tests).
+
+- **M6 entry list (2026-12-20):**
+  - **Implementation:** `miniread.ui.entrylist` now implements the full
+    MANUAL §2.2 surface: line rendering/flags (`N`/`*`/`-`, plus session
+    `d` for entries marked read in this session), views (`TAB`
+    unread↔all, `s` all↔starred, `/` or `:search` search view), sorting
+    (`o` cycles published_at/updated_at/title/unread, `S` reverses),
+    pagination/load-more, marks (`m`/`r`, `d`, `b`/`*`, `n`/`p`, `N`/`P`),
+    `G` fetch content, `R` refresh, `c` catch-up view, `v` browser,
+    `w` save, `:sort`, `:save-entry`.  `ENTER` remains the M7 article
+    view stub.
+  - **Miniflux order mapping finding:** Miniflux 2.3.1's entry API does
+    not accept `updated_at`; its server-side order value is
+    `changed_at`.  The UI keeps the documented `updated_at` user-facing
+    name and maps it to `changed_at` in `_SERVER_ORDER`; `unread` is
+    local-only (fetches by `published_at` then sorts unread-first).
+  - **Offline/queue behavior:** search and pagination fall back to the
+    cache (local LIKE on title/url and limit/offset); failed/offline
+    marks update the cache optimistically and queue pending writes.
+    `App.flush_pending_writes()` was added and is triggered after
+    feed-list/entry-list sync when the queue is non-empty: status
+    writes replay via `PUT /v1/entries`; starred writes GET the entry
+    and call `toggle_bookmark` only when the server state differs;
+    successful rows are removed and failures record `last_error`
+    (`pending_mark_error`).  This resolves the M3/M5 pending-flush open
+    issue; synced rows are removed rather than retained.
+  - **Browser spawning:** `build_browser_command` substitutes `%u`
+    with a POSIX-single-quoted URL (appending the quoted URL if the
+    template has no `%u`); `spawn_browser` runs `/bin/sh -c` with
+    `subprocess.Popen(..., start_new_session=True,
+    stdin/out/err=DEVNULL, close_fds=True)` and returns immediately.
+  - **Live verification details (2026-12-20):** Tildes feed page sizes
+    are 100 from config; live counters during the run were All 300
+    unread / 305 total, MyFirstCategory 228, MySecondCategory 74,
+    Hackaday 108, Ars Technica 120, Atlas Obscura 74.  The checkpoint's
+    old fixed count 51/52 no longer matched the live instance (entries
+    are added by feed refresh); code/tests use total/counter values
+    dynamically.
+  - **Tests:** 292 passed, 4 skipped (`python3 -m pytest -q`); M6
+    adds/expands `tests/test_entrylist.py` and pty checkpoint/offline
+    tests in `tests/test_app_pty.py`, including fake-server checks for
+    views/search, server+cache writes, pending flush, offline fallback,
+    browser `true %u`, `G` success/empty, `d`, `N` and `q`/`Q`.
+  - **Notes for M7/M8:** M7's article screen should be pushed from the
+    entry list's `ENTER` action (currently `Article view arrives in
+    M7`) and can reuse `EntryListScreen._entry_at_cursor`, rendered
+    cache content and mark/star helpers; M8 should replace the
+    feed-list `a`/`A`/`e`/`D`/`x` placeholders and can reuse
+    `App.open_prompt` (pre-filled initial supported), `App.request_confirm`,
+    `App.start_background`, cache invalidations and `http.get_text` for
+    OPML.  The M6 code also added `:browser`, `:search`, `:sort`,
+    `:save-entry` command handling in `app.py`.

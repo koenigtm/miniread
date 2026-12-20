@@ -519,7 +519,10 @@ def test_placeholders_report_status() -> None:
         application.push_screen(screen)
         application.wait_for_background(2.0)
         application.handle_key(Key("/", "/"))
-        assert "M6" in application.status_line()[0]
+        assert application.prompt is not None
+        assert application.prompt.label == "/"
+        application.handle_key(Key("ESC"))
+        assert application.prompt is None
         for key, fragment in (
             ("a", "M8"),
             ("A", "M8"),

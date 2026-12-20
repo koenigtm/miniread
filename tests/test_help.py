@@ -98,7 +98,7 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
             "Jump to the n-th category",
             "Jump to next feed with unread entries",
             "Reload feed list from server",
-            "Search across all entries (M6)",
+            "Search across all entries",
             "Add a feed (M8)",
             "Create a category (M8)",
             "Edit selected feed/category (M8)",

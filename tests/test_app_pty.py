@@ -1,4 +1,4 @@
-"""End-to-end pty tests for the M5 application shell (local fake server).
+"""End-to-end pty tests for the M5/M6 application shell (local fake server).
 
 These run the real curses application inside a pseudo-terminal against an
 in-process Miniflux-compatible HTTP fixture server.  The live-server
@@ -58,11 +58,96 @@ class FakeServer:
         self.refresh_release = threading.Event()
         self.refresh_finished = threading.Event()
         self.block_refresh = False
+        self.fetch_content_empty = False
+        self.saved: list[int] = []
+        self.entry_updates: list[tuple[list[int], str]] = []
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.port = 0
 
-    def start(self) -> None:
+    def entry_by_id(self, entry_id: int) -> dict[str, Any] | None:
+        for entry in self.entries["entries"]:
+            if int(entry["id"]) == int(entry_id):
+                return entry
+        return None
+
+    def _entries_page(
+        self,
+        query: dict[str, list[str]],
+        *,
+        feed_id: int | None = None,
+        category_id: int | None = None,
+    ) -> dict[str, Any]:
+        entries = [entry for entry in self.entries["entries"]]
+
+        def first(name: str) -> str | None:
+            values = query.get(name)
+            return values[0] if values else None
+
+        if feed_id is None and first("feed_id") is not None:
+            feed_id = int(first("feed_id") or 0)
+        if category_id is None and first("category_id") is not None:
+            category_id = int(first("category_id") or 0)
+        if feed_id is not None:
+            entries = [
+                entry for entry in entries if int(entry.get("feed_id", 0)) == feed_id
+            ]
+        if category_id is not None:
+            feed_ids = {
+                int(feed["id"])
+                for feed in self.feeds
+                if int((feed.get("category") or {}).get("id", 0)) == category_id
+                or int(feed.get("category_id") or 0) == category_id
+            }
+            entries = [
+                entry
+                for entry in entries
+                if int(entry.get("feed_id", 0)) in feed_ids
+            ]
+        statuses: list[str] = []
+        for raw in query.get("status", []):
+            statuses.extend(part for part in raw.split(",") if part)
+        if statuses:
+            entries = [
+                entry
+                for entry in entries
+                if str(entry.get("status") or "unread") in statuses
+            ]
+        starred = first("starred")
+        if starred is not None and starred.strip().lower() in ("1", "true", "yes"):
+            entries = [entry for entry in entries if bool(entry.get("starred"))]
+        search = first("search")
+        if search:
+            needle = search.casefold()
+            entries = [
+                entry
+                for entry in entries
+                if needle in str(entry.get("title") or "").casefold()
+                or needle in str(entry.get("url") or "").casefold()
+            ]
+
+        order = first("order") or "published_at"
+        direction = (first("direction") or "asc").lower()
+
+        def sort_key(entry: dict[str, Any]) -> Any:
+            if order == "title":
+                return str(entry.get("title") or "").casefold()
+            if order == "changed_at":
+                return str(entry.get("changed_at") or "")
+            if order == "id":
+                return int(entry.get("id") or 0)
+            return str(entry.get("published_at") or "")
+
+        entries.sort(key=sort_key, reverse=(direction == "desc"))
+        total = len(entries)
+        offset = int(first("offset") or 0)
+        limit = int(first("limit") or 0)
+        page = entries[offset:]
+        if limit > 0:
+            page = page[:limit]
+        return {"total": total, "entries": page}
+
+    def start(self, *, port: int = 0) -> None:
         server_state = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -113,21 +198,54 @@ class FakeServer:
                         }
                     )
                     return
-                match = re.fullmatch(r"/v1/feeds/(\d+)/entries", path)
-                if match or path == "/v1/entries":
+                feed_match = re.fullmatch(r"/v1/feeds/(\d+)/entries", path)
+                category_match = re.fullmatch(
+                    r"/v1/categories/(\d+)/entries", path
+                )
+                if feed_match or category_match or path == "/v1/entries":
                     query = urllib.parse.parse_qs(parsed.query)
-                    feed_id = int(match.group(1)) if match else None
-                    if feed_id is None and "feed_id" in query:
-                        feed_id = int(query["feed_id"][0])
-                    statuses = query.get("status")
-                    entries = list(server_state.entries["entries"])
-                    if feed_id is not None:
-                        entries = [e for e in entries if e["feed_id"] == feed_id]
-                    if statuses:
-                        entries = [e for e in entries if e["status"] in statuses]
-                    self._send_json(
-                        {"total": len(entries), "entries": entries}
+                    feed_id = int(feed_match.group(1)) if feed_match else None
+                    category_id = (
+                        int(category_match.group(1)) if category_match else None
                     )
+                    self._send_json(
+                        server_state._entries_page(
+                            query, feed_id=feed_id, category_id=category_id
+                        )
+                    )
+                    return
+                fetch_match = re.fullmatch(
+                    r"/v1/entries/(\d+)/fetch-content", path
+                )
+                if fetch_match:
+                    entry_id = int(fetch_match.group(1))
+                    if server_state.entry_by_id(entry_id) is None:
+                        self._send_json(
+                            {"error_message": "entry not found"}, status=404
+                        )
+                        return
+                    if server_state.fetch_content_empty:
+                        self._send_json({"content": "", "reading_time": 0})
+                    else:
+                        self._send_json(
+                            {
+                                "content": (
+                                    "<p>Scraped full content for entry "
+                                    f"{entry_id}</p>"
+                                ),
+                                "reading_time": 3,
+                            }
+                        )
+                    return
+                entry_match = re.fullmatch(r"/v1/entries/(\d+)", path)
+                if entry_match:
+                    entry = server_state.entry_by_id(int(entry_match.group(1)))
+                    if entry is None:
+                        self._send_json(
+                            {"error_message": "entry not found"}, status=404
+                        )
+                    else:
+                        self._send_json(entry)
                     return
                 if path == "/v1/me":
                     self._send_json(json.loads((FIXTURES / "me.json").read_text()))
@@ -136,10 +254,33 @@ class FakeServer:
 
             def do_PUT(self) -> None:  # noqa: N802
                 method, path, parsed = self._record()
-                # Drain any request body (none expected).
                 length = int(self.headers.get("Content-Length") or 0)
-                if length:
-                    self.rfile.read(length)
+                body = self.rfile.read(length) if length else b""
+                if path == "/v1/entries":
+                    payload = json.loads(body.decode("utf-8") or "{}")
+                    ids = [int(value) for value in payload.get("entry_ids", [])]
+                    status = str(payload.get("status") or "")
+                    for entry in server_state.entries["entries"]:
+                        if int(entry["id"]) in ids:
+                            entry["status"] = status
+                    server_state.entry_updates.append((ids, status))
+                    self._send_empty(204)
+                    return
+                bookmark_match = re.fullmatch(
+                    r"/v1/entries/(\d+)/(?:bookmark|star)", path
+                )
+                if bookmark_match:
+                    entry = server_state.entry_by_id(
+                        int(bookmark_match.group(1))
+                    )
+                    if entry is None:
+                        self._send_json(
+                            {"error_message": "entry not found"}, status=404
+                        )
+                        return
+                    entry["starred"] = not bool(entry.get("starred"))
+                    self._send_empty(204)
+                    return
                 if path == "/v1/feeds/refresh":
                     server_state.refresh_started.set()
                     if server_state.block_refresh:
@@ -148,6 +289,9 @@ class FakeServer:
                     self._send_empty(204)
                     return
                 if re.fullmatch(r"/v1/feeds/\d+/refresh", path):
+                    self._send_empty(204)
+                    return
+                if re.fullmatch(r"/v1/categories/\d+/refresh", path):
                     self._send_empty(204)
                     return
                 if re.fullmatch(r"/v1/feeds/\d+/mark-all-as-read", path):
@@ -164,7 +308,25 @@ class FakeServer:
                     return
                 self._send_json({"error_message": "not found"}, status=404)
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            def do_POST(self) -> None:  # noqa: N802
+                method, path, parsed = self._record()
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                save_match = re.fullmatch(r"/v1/entries/(\d+)/save", path)
+                if save_match:
+                    entry_id = int(save_match.group(1))
+                    if server_state.entry_by_id(entry_id) is None:
+                        self._send_json(
+                            {"error_message": "entry not found"}, status=404
+                        )
+                        return
+                    server_state.saved.append(entry_id)
+                    self._send_empty(204)
+                    return
+                self._send_json({"error_message": "not found"}, status=404)
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.port = int(self._server.server_address[1])
         self._thread = threading.Thread(
             target=self._server.serve_forever, daemon=True
@@ -173,11 +335,14 @@ class FakeServer:
 
     def stop(self) -> None:
         self.refresh_release.set()
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
+        server, thread = self._server, self._thread
+        self._server = None
+        self._thread = None
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=2.0)
 
 
 class PtyProcess:
@@ -240,6 +405,43 @@ class PtyProcess:
         raise AssertionError(
             "timed out waiting for terminal output; tail:\n"
             + self.text[-2000:]
+        )
+
+    def mark(self) -> int:
+        """Return the current output offset for :meth:`wait_for_since`."""
+        while self.read_once(0.0):
+            pass
+        return len(self.raw)
+
+    def wait_for_since(
+        self,
+        offset: int,
+        predicate: Callable[[str], bool],
+        *,
+        timeout: float = 5.0,
+    ) -> str:
+        """Wait for *predicate* over output emitted after *offset*."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                while self.read_once(0.01):
+                    pass
+            else:
+                while self.read_once(0.05):
+                    pass
+            fresh = strip_terminal(
+                self.raw[offset:].decode("utf-8", errors="replace")
+            )
+            if predicate(fresh):
+                return fresh
+            if self.proc.poll() is not None:
+                break
+        fresh = strip_terminal(
+            self.raw[offset:].decode("utf-8", errors="replace")
+        )
+        raise AssertionError(
+            "timed out waiting for fresh terminal output; tail:\n"
+            + fresh[-2000:]
         )
 
     def send(self, data: str) -> None:
@@ -469,3 +671,577 @@ def test_pty_colon_quit_and_source_hook(
         assert "\x1b[?1049l" in raw
     finally:
         proc.close()
+
+
+# ---------------------------------------------------------------------------
+# M6 entry list end-to-end pty tests
+
+
+def _clone_entry(
+    server: FakeServer,
+    source_id: int,
+    entry_id: int,
+    **changes: Any,
+) -> dict[str, Any]:
+    source = server.entry_by_id(source_id)
+    assert source is not None
+    entry = json.loads(json.dumps(source))
+    entry["id"] = entry_id
+    entry["hash"] = f"fixture-hash-{entry_id}"
+    entry["comments_url"] = ""
+    entry["share_code"] = ""
+    entry["enclosures"] = []
+    entry["tags"] = []
+    entry.update(changes)
+    return entry
+
+
+def _install_m6_fixture(server: FakeServer) -> None:
+    """Add read/starred/Python entries to exercise M6 views and marks."""
+
+    def add(entry_id: int, *tags: str, **changes: Any) -> None:
+        server.entries["entries"].append(
+            _clone_entry(server, 101, entry_id, **changes)
+        )
+
+    # Entry 102 belongs to Another Feed and is searchable across feeds; it
+    # stays starred but is made unread so N has another feed to open.
+    entry_102 = server.entry_by_id(102)
+    assert entry_102 is not None
+    entry_102["status"] = "unread"
+    entry_102["title"] = "Python example entry two"
+
+    add(
+        103,
+        title="Python search entry",
+        url="https://example.com/entries/3",
+        status="unread",
+        published_at="2026-12-16T10:00:00Z",
+        created_at="2026-12-16T10:01:00Z",
+        changed_at="2026-12-16T10:01:00Z",
+    )
+    add(
+        104,
+        title="Starred read entry",
+        url="https://example.com/entries/4",
+        status="read",
+        starred=True,
+        published_at="2026-12-15T10:00:00Z",
+        created_at="2026-12-15T10:01:00Z",
+        changed_at="2026-12-15T10:01:00Z",
+    )
+    add(
+        105,
+        title="Python old read entry",
+        url="https://example.com/entries/5",
+        status="read",
+        starred=False,
+        published_at="2026-12-14T10:00:00Z",
+        created_at="2026-12-14T10:01:00Z",
+        changed_at="2026-12-14T10:01:00Z",
+    )
+    add(
+        106,
+        title="Another unread entry",
+        url="https://example.com/entries/6",
+        status="unread",
+        starred=False,
+        published_at="2026-12-13T10:00:00Z",
+        created_at="2026-12-13T10:01:00Z",
+        changed_at="2026-12-13T10:01:00Z",
+    )
+    server.unreads = {"11": 3, "12": 1}
+
+
+def _wait_until(
+    predicate: Callable[[], bool],
+    *,
+    timeout: float = 5.0,
+    what: str = "condition",
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def _cache_query(
+    tmp_path: Path,
+    sql: str,
+    params: tuple[Any, ...] = (),
+) -> list[tuple[Any, ...]]:
+    import sqlite3
+
+    db = tmp_path / "xdg-cache" / "miniread" / "cache.db"
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)
+    try:
+        return [tuple(row) for row in conn.execute(sql, params).fetchall()]
+    finally:
+        conn.close()
+
+
+def _entry_updates(server: FakeServer, entry_id: int) -> list[tuple[list[int], str]]:
+    return [
+        (ids, status)
+        for ids, status in server.entry_updates
+        if entry_id in ids
+    ]
+
+
+def _latest_query(server: FakeServer, path: str) -> list[str]:
+    for method, call_path, query in reversed(server.calls):
+        if method == "GET" and call_path == path:
+            return urllib.parse.parse_qs(query).get("status", [])
+    return []
+
+
+def test_pty_checkpoint6_entry_list_views_marks_actions(
+    fake_server: FakeServer, tmp_path: Path
+) -> None:
+    _install_m6_fixture(fake_server)
+    proc = run_miniread(fake_server, tmp_path)
+    try:
+        proc.wait_for(
+            lambda t: "miniread — 2 feeds, 4 unread" in t
+            and "Connected — 2 feeds, 4 unread" in t
+        )
+
+        # Feed-list `/` opens a server-side search entry list across feeds.
+        offset = proc.mark()
+        proc.send("/Python\r")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Search: Python — search —" in t
+            and "Loaded 3 entries from Search: Python" in t
+            and "Python example entry two" in t
+            and "Python search entry" in t
+            and "Python old read entry" in t,
+        )
+        search_call = next(
+            query
+            for method, path, query in fake_server.calls
+            if method == "GET" and path == "/v1/entries" and "search=Python" in query
+        )
+        assert "status=" not in search_call
+        assert "limit=" in search_call and "offset=0" in search_call
+        # q returns to the feed list at the All category row.
+        proc.send("q")
+        proc.wait_for(lambda t: "All — 3 unread — ? help, Q quit" in t)
+        proc.send("j")
+        proc.wait_for(
+            lambda t: "Example Feed — 3 unread — ? help, Q quit" in t
+        )
+
+        # Open Example Feed: unread view, sorted newest first.
+        offset = proc.mark()
+        proc.send("\r")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Example Feed — unread —" in t
+            and "Loaded 3 entries from Example Feed" in t
+            and "Example entry one" in t,
+        )
+        assert _latest_query(fake_server, "/v1/feeds/11/entries") == ["unread"]
+        feed_call = next(
+            query
+            for method, path, query in fake_server.calls
+            if method == "GET" and path == "/v1/feeds/11/entries"
+        )
+        assert "order=published_at" in feed_call
+        assert "direction=desc" in feed_call
+        assert "limit=" in feed_call and "offset=0" in feed_call
+
+        # TAB toggles unread -> all (five entries on Example Feed).
+        offset = proc.mark()
+        proc.send("\t")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Loaded 5 entries from Example Feed" in t
+            and "Starred read entry" in t
+            and "Python old read entry" in t,
+        )
+        assert _latest_query(fake_server, "/v1/feeds/11/entries") == []
+
+        # s toggles all -> starred only.
+        offset = proc.mark()
+        proc.send("s")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Loaded 1 entries from Example Feed" in t
+            and "Starred read entry" in t,
+        )
+        starred_calls = [
+            urllib.parse.parse_qs(query)
+            for method, path, query in fake_server.calls
+            if method == "GET" and path == "/v1/feeds/11/entries"
+        ]
+        assert any(params.get("starred") == ["true"] for params in starred_calls)
+        # s again returns to all; TAB returns to unread.
+        offset = proc.mark()
+        proc.send("s")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Loaded 5 entries from Example Feed" in t
+            and "Example entry one" in t,
+        )
+        offset = proc.mark()
+        proc.send("\t")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Loaded 3 entries from Example Feed" in t,
+        )
+        assert _latest_query(fake_server, "/v1/feeds/11/entries") == ["unread"]
+
+        # m marks read optimistically and writes through to server/cache.
+        offset = proc.mark()
+        proc.send("m")
+        _wait_until(
+            lambda: fake_server.entry_by_id(101)["status"] == "read",
+            what="entry 101 read on server",
+        )
+        proc.wait_for_since(offset, lambda t: "Marked read: Example entry one" in t)
+        _wait_until(
+            lambda: _cache_query(
+                tmp_path, "SELECT status FROM entries WHERE id = 101"
+            )
+            == [("read",)],
+            what="cached entry 101 read",
+        )
+        _wait_until(
+            lambda: _cache_query(
+                tmp_path,
+                "SELECT COUNT(*) FROM pending_writes WHERE synced_at IS NULL",
+            )
+            == [(0,)],
+            what="empty pending queue after m",
+        )
+        assert _entry_updates(fake_server, 101)[-1][1] == "read"
+
+        # b toggles starred on and off; * also uses the toggle binding.
+        offset = proc.mark()
+        proc.send("b")
+        _wait_until(
+            lambda: bool(fake_server.entry_by_id(101)["starred"]),
+            what="entry 101 starred on server",
+        )
+        proc.wait_for_since(offset, lambda t: "Starred: Example entry one" in t)
+        _wait_until(
+            lambda: _cache_query(
+                tmp_path, "SELECT starred FROM entries WHERE id = 101"
+            )
+            == [(1,)],
+            what="cached entry 101 starred",
+        )
+        offset = proc.mark()
+        proc.send("b")
+        _wait_until(
+            lambda: not bool(fake_server.entry_by_id(101)["starred"]),
+            what="entry 101 unstarred on server",
+        )
+        proc.wait_for_since(offset, lambda t: "Unstarred:" in t)
+        # m toggles back to unread, then r toggles to read again.  Repeated
+        # status lines may only emit the changed cells under curses diffing,
+        # so wait on the server/cache/pending state for the write-through.
+        offset = proc.mark()
+        proc.send("m")
+        _wait_until(
+            lambda: fake_server.entry_by_id(101)["status"] == "unread"
+            and _cache_query(
+                tmp_path, "SELECT status FROM entries WHERE id = 101"
+            )
+            == [("unread",)]
+            and _cache_query(
+                tmp_path,
+                "SELECT COUNT(*) FROM pending_writes WHERE synced_at IS NULL",
+            )
+            == [(0,)],
+            what="entry 101 unread on server and cache",
+        )
+        proc.send("r")
+        _wait_until(
+            lambda: fake_server.entry_by_id(101)["status"] == "read"
+            and _cache_query(
+                tmp_path, "SELECT status FROM entries WHERE id = 101"
+            )
+            == [("read",)]
+            and _cache_query(
+                tmp_path,
+                "SELECT COUNT(*) FROM pending_writes WHERE synced_at IS NULL",
+            )
+            == [(0,)],
+            what="entry 101 read again on server and cache",
+        )
+
+        # Move down to entry 103 for the remaining cursor actions.
+        proc.send("j")
+        # * toggles star for the cursor entry and back.
+        proc.send("*")
+        _wait_until(
+            lambda: bool(fake_server.entry_by_id(103)["starred"])
+            and _cache_query(
+                tmp_path, "SELECT starred FROM entries WHERE id = 103"
+            )
+            == [(1,)],
+            what="entry 103 starred via *",
+        )
+        proc.send("*")
+        _wait_until(
+            lambda: not bool(fake_server.entry_by_id(103)["starred"])
+            and _cache_query(
+                tmp_path, "SELECT starred FROM entries WHERE id = 103"
+            )
+            == [(0,)],
+            what="entry 103 unstarred via *",
+        )
+
+        # G fetches full content for cursor entry 103 and updates the cache.
+        offset = proc.mark()
+        proc.send("G")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Fetched full content for Python search entry" in t,
+        )
+        assert any(
+            method == "GET" and path == "/v1/entries/103/fetch-content"
+            for method, path, _query in fake_server.calls
+        )
+        _wait_until(
+            lambda: any(
+                "Scraped full content for entry 103" in (row[0] or "")
+                for row in _cache_query(
+                    tmp_path, "SELECT content FROM entries WHERE id = 103"
+                )
+            ),
+            what="cached scraped content",
+        )
+
+        # Empty scrape reports "No content returned" and leaves cache alone.
+        fake_server.fetch_content_empty = True
+        offset = proc.mark()
+        proc.send("G")
+        proc.wait_for_since(
+            offset,
+            lambda t: "No content returned" in t,
+        )
+        assert any(
+            "Scraped full content for entry 103" in (row[0] or "")
+            for row in _cache_query(
+                tmp_path, "SELECT content FROM entries WHERE id = 103"
+            )
+        )
+        fake_server.fetch_content_empty = False
+
+        # v launches the configured browser command detached via /bin/sh;
+        # `true %u` exits immediately without blocking the UI.
+        offset = proc.mark()
+        proc.send(":browser true %u\r")
+        proc.wait_for_since(offset, lambda t: "Browser command: true %u" in t)
+        offset = proc.mark()
+        proc.send("v")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Opening https://example.com/entries/3 in browser" in t,
+        )
+        assert proc.proc.poll() is None
+
+        # w saves the entry server-side; status line reports success.
+        offset = proc.mark()
+        proc.send("w")
+        _wait_until(
+            lambda: 103 in fake_server.saved,
+            what="entry 103 saved",
+        )
+        proc.wait_for_since(offset, lambda t: "Saved entry:" in t)
+
+        # d marks cursor entry 103 read and moves down to the last row (106).
+        proc.send("d")
+        _wait_until(
+            lambda: fake_server.entry_by_id(103)["status"] == "read"
+            and _cache_query(
+                tmp_path, "SELECT status FROM entries WHERE id = 103"
+            )
+            == [("read",)]
+            and _cache_query(
+                tmp_path,
+                "SELECT COUNT(*) FROM pending_writes WHERE synced_at IS NULL",
+            )
+            == [(0,)],
+            what="entry 103 marked read by d",
+        )
+        assert fake_server.entry_by_id(106)["status"] == "unread"
+
+        # R refreshes the current feed and reloads.
+        offset = proc.mark()
+        call_count = len(fake_server.calls)
+        proc.send("R")
+        _wait_until(
+            lambda: any(
+                method == "PUT" and path == "/v1/feeds/11/refresh"
+                for method, path, _query in fake_server.calls[call_count:]
+            ),
+            what="feed refresh request",
+        )
+        proc.wait_for_since(offset, lambda t: "Refreshed Example Feed" in t)
+
+        # c catch-up confirms and batch-marks remaining unread (106) read.
+        offset = proc.mark()
+        proc.send("c")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Catch up all unread entries in Example Feed" in t,
+        )
+        offset = proc.mark()
+        proc.send("y")
+        _wait_until(
+            lambda: fake_server.entry_by_id(106)["status"] == "read",
+            what="entry 106 caught up",
+        )
+        proc.wait_for_since(offset, lambda t: "Caught up 1 entries in Example Feed" in t)
+        assert _entry_updates(fake_server, 106)[-1][1] == "read"
+
+        # N opens the next feed with unread entries (Another Feed, 102).
+        offset = proc.mark()
+        proc.send("N")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Loaded 1 entries from Another Feed" in t
+            and "Python example entry two" in t,
+        )
+        assert any(
+            method == "GET" and path == "/v1/feeds/12/entries"
+            for method, path, _query in fake_server.calls
+        )
+
+        offset = proc.mark()
+        proc.send("Q")
+        code = proc.wait_exit()
+        assert code == 0
+        assert "Traceback" not in proc.text
+    finally:
+        proc.close()
+
+
+def test_pty_checkpoint6_offline_cache_pending_and_reconnect_flush(
+    fake_server: FakeServer, tmp_path: Path
+) -> None:
+    # First run online populates the cache with feeds and Example Feed's entry.
+    proc = run_miniread(fake_server, tmp_path)
+    try:
+        proc.wait_for(
+            lambda t: "miniread — 2 feeds, 1 unread" in t
+            and "Connected — 2 feeds, 1 unread" in t
+        )
+        # Help open/close clears the "Connected" status message so status_text
+        # becomes visible, then navigate to Example Feed.
+        proc.send("?")
+        proc.wait_for(lambda t: "Help — Feed list" in t)
+        offset = proc.mark()
+        proc.send("q")
+        proc.wait_for_since(
+            offset,
+            lambda t: "All — 1 unread — ? help, Q quit" in t,
+        )
+        proc.send("j")
+        proc.wait_for(
+            lambda t: "Example Feed — 1 unread — ? help, Q quit" in t
+        )
+        offset = proc.mark()
+        proc.send("\r")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Example Feed — unread —" in t
+            and "Loaded 1 entries from Example Feed" in t
+            and "Example entry one" in t,
+        )
+        proc.send("Q")
+        assert proc.wait_exit() == 0
+    finally:
+        proc.close()
+    _wait_until(
+        lambda: _cache_query(
+            tmp_path, "SELECT status FROM entries WHERE id = 101"
+        )
+        == [("unread",)],
+        what="cached entry before offline run",
+    )
+
+    # Stop the server: the next run falls back to the cache.
+    fake_server.stop()
+    proc2 = run_miniread(fake_server, tmp_path)
+    try:
+        proc2.wait_for(
+            lambda t: "Connection error" in t
+            and "Server unreachable" in t
+            and "y work from cache — n quit" in t
+        )
+        offset = proc2.mark()
+        proc2.send("y")
+        proc2.wait_for_since(
+            offset,
+            lambda t: "Working from cache" in t
+            and "miniread — 2 feeds, 1 unread (cached)" in t
+            and "Example Feed" in t,
+        )
+        # Cursor is on All; move to Example Feed and open it from cache.
+        offset = proc2.mark()
+        proc2.send("j\r")
+        proc2.wait_for_since(
+            offset,
+            lambda t: "Example Feed — unread —" in t
+            and "Working from cache:" in t
+            and "Example entry one" in t
+            and "(cached)" in t,
+        )
+        # Offline read toggle updates cache optimistically and queues a write.
+        offset = proc2.mark()
+        proc2.send("m")
+        proc2.wait_for_since(
+            offset, lambda t: "Offline — change queued:" in t
+        )
+        _wait_until(
+            lambda: _cache_query(
+                tmp_path, "SELECT status FROM entries WHERE id = 101"
+            )
+            == [("read",)],
+            what="optimistic offline cache update",
+        )
+        _wait_until(
+            lambda: _cache_query(
+                tmp_path,
+                "SELECT kind, value FROM pending_writes WHERE synced_at IS NULL",
+            )
+            == [("status", "read")],
+            what="queued offline pending write",
+        )
+        proc2.send("Q")
+        assert proc2.wait_exit() == 0
+        assert "Traceback" not in proc2.text
+    finally:
+        proc2.close()
+
+    # Restart the server on the same port; the next run flushes the queue.
+    fake_server.start(port=fake_server.port)
+    proc3 = run_miniread(fake_server, tmp_path)
+    try:
+        proc3.wait_for(
+            lambda t: "miniread — 2 feeds, 1 unread" in t
+            and "Synced 1 queued change(s)" in t
+        )
+        _wait_until(
+            lambda: fake_server.entry_by_id(101)["status"] == "read",
+            what="queued status flushed to server",
+        )
+        _wait_until(
+            lambda: _cache_query(
+                tmp_path,
+                "SELECT COUNT(*) FROM pending_writes",
+            )
+            == [(0,)],
+            what="pruned pending queue after flush",
+        )
+        proc3.send("Q")
+        assert proc3.wait_exit() == 0
+    finally:
+        proc3.close()

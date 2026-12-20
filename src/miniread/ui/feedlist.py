@@ -229,7 +229,7 @@ class FeedListScreen(Screen):
             "Jump to the n-th category",
             label="1–9",
         ),
-        Binding("search", ("/",), "Search across all entries (M6)"),
+        Binding("search", ("/",), "Search across all entries"),
         Binding("add_feed", ("a",), "Add a feed (M8)"),
         Binding("add_category", ("A",), "Create a category (M8)"),
         Binding("edit", ("e",), "Edit selected feed/category (M8)"),
@@ -250,6 +250,7 @@ class FeedListScreen(Screen):
         self._last_width = -1
         self._server_ok = False
         self._initial_load = True
+        self._search_history: list[str] = []
 
     # -- lifecycle ------------------------------------------------------
     def on_enter(self) -> None:
@@ -417,6 +418,8 @@ class FeedListScreen(Screen):
                     f"{self.total_unread} unread"
                 )
             self.app.set_status(message)
+            if self.app.cache.pending_count():
+                self.app.flush_pending_writes()
 
         def on_error(error: BaseException) -> None:
             self._initial_load = False
@@ -691,7 +694,36 @@ class FeedListScreen(Screen):
                 return feed
         return None
 
+    def prompt_search(self) -> None:
+        from .entrylist import EntrySource
+
+        def submit(text: str) -> None:
+            query = text.strip()
+            if not query:
+                self.app.set_status("Search cancelled")
+                return
+            if query not in self._search_history:
+                self._search_history.append(query)
+            self.app.open_entrylist(EntrySource.search_source(query))
+
+        self.app.open_prompt(
+            "/",
+            history=self._search_history,
+            on_submit=submit,
+        )
+
     def command(self, name: str, args: str) -> bool:
+        if name == "search":
+            if args.strip():
+                from .entrylist import EntrySource
+
+                query = args.strip()
+                if query not in self._search_history:
+                    self._search_history.append(query)
+                self.app.open_entrylist(EntrySource.search_source(query))
+            else:
+                self.prompt_search()
+            return True
         if name == "refresh":
             if not args:
                 self.refresh_all()
@@ -775,7 +807,7 @@ class FeedListScreen(Screen):
         elif action == "reload":
             self.request_server_load(initial=False)
         elif action == "search":
-            self.app.set_status("Search view arrives in M6")
+            self.prompt_search()
         elif action == "add_feed":
             self.app.set_status("Adding feeds arrives in M8")
         elif action == "add_category":

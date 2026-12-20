@@ -48,9 +48,13 @@ SPINNER_FRAMES = ("|", "/", "-", "\\")
 COMMAND_DESCRIPTIONS: dict[str, str] = {
     "quit": "Quit miniread",
     "refresh": "Refresh all feeds or a named feed",
-    "catchup": "Catch up the selected feed/category (or: all)",
+    "catchup": "Catch up the selected feed/category or current view",
     "help": "Show the keybindings help",
     "source": "Execute a Python file (scripting hook)",
+    "browser": "Change the browser command for this session",
+    "search": "Search entries (server-side)",
+    "sort": "Set the sort order and direction",
+    "save-entry": "Save the selected entry to a third-party service",
 }
 
 
@@ -508,6 +512,78 @@ class App:
         return screen
 
     # -- background jobs ------------------------------------------------
+    def flush_pending_writes(self) -> bool:
+        """Replay queued offline writes (status and starred) to the server.
+
+        Runs as a background job so the UI stays responsive.  Status writes
+        are replayed with ``PUT /v1/entries``; starred writes fetch the entry
+        and toggle only when the server state differs from the desired one.
+        Successful writes are removed from the queue; failures stay queued
+        with an error recorded for diagnostics.
+        """
+        cache = self.cache
+        if cache.pending_count() == 0:
+            return False
+        if "pending_flush" in self.jobs:
+            return False
+        client = self.client
+
+        def work() -> tuple[int, int, BaseException | None]:
+            synced = 0
+            failed = 0
+            last_error: BaseException | None = None
+            for write in cache.pending_list():
+                try:
+                    if write.kind == "status":
+                        client.set_entries_status([write.entry_id], write.value)
+                    elif write.kind == "starred":
+                        entry = client.entry(write.entry_id)
+                        current = bool(
+                            entry.get("starred")
+                            if isinstance(entry, dict)
+                            else False
+                        )
+                        if current != bool(write.desired_starred):
+                            client.toggle_bookmark(write.entry_id)
+                    else:
+                        continue
+                    cache.pending_remove(write.id)
+                    synced += 1
+                except BaseException as exc:  # noqa: BLE001 - reported below
+                    cache.pending_mark_error(
+                        write.id, _one_line(str(exc)) or type(exc).__name__
+                    )
+                    failed += 1
+                    last_error = exc
+                    if isinstance(exc, NetworkError):
+                        break
+            return synced, failed, last_error
+
+        def on_success(result: tuple[int, int, BaseException | None]) -> None:
+            synced, failed, last_error = result
+            if failed:
+                self.set_status(
+                    f"Queued changes: {synced} synced, {failed} failed: "
+                    f"{_one_line(str(last_error)) or 'error'}",
+                    error=True,
+                )
+            elif synced:
+                self.set_status(f"Synced {synced} queued change(s)")
+
+        def on_error(error: BaseException) -> None:
+            self.set_status(
+                f"Syncing queued changes failed: {_one_line(str(error))}",
+                error=True,
+            )
+
+        return self.start_background(
+            "pending_flush",
+            "Syncing queued changes…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
     def start_background(
         self,
         name: str,
@@ -722,14 +798,17 @@ class App:
                 self.open_help()
             elif name == "source":
                 self._command_source(parts[1:])
-            elif name in ("refresh", "catchup"):
+            elif name == "browser":
+                command = args.strip()
+                if command:
+                    self.browser_command = command
+                    self.set_status(f"Browser command: {command}")
+                else:
+                    self.set_status(f"Browser command: {self.browser_command}")
+            else:
                 screen = self.current
                 if screen is None or not screen.command(name, args):
-                    self.set_status(
-                        f"{name}: not available on this screen", error=True
-                    )
-            else:
-                self.set_status(f"unknown command: {name}", error=True)
+                    self.set_status(f"unknown command: {name}", error=True)
         except (HttpError, NetworkError, CacheError, ConfigError, OSError, ValueError) as exc:
             self.set_status(f"{name}: {exc}", error=True)
 
