@@ -194,7 +194,7 @@ class EntryListScreen(Screen):
         Binding("page_down", ("PGDN", "SPACE", "f"), "Page down"),
         Binding("top", ("HOME",), "Top"),
         Binding("bottom", ("END",), "Bottom"),
-        Binding("open", ("ENTER",), "Open the article (M7)"),
+        Binding("open", ("ENTER",), "Open the article"),
         Binding("toggle_read", ("m", "r"), "Toggle read/unread"),
         Binding("mark_read_down", ("d",), "Mark read and move down"),
         Binding("toggle_star", ("b", "*"), "Toggle starred"),
@@ -1151,6 +1151,18 @@ class EntryListScreen(Screen):
             on_error=on_error,
         )
 
+    def open_cursor_article(self) -> None:
+        entry = self._entry_at_cursor()
+        if entry is None:
+            self.app.set_status("No entry selected", error=True)
+            return
+        if hasattr(self.app, "open_article"):
+            self.app.open_article(self)
+        else:
+            from .article import ArticleScreen
+
+            self.app.push_screen(ArticleScreen(self.app, self))
+
     def open_cursor_browser(self) -> None:
         entry = self._entry_at_cursor()
         if entry is None:
@@ -1260,7 +1272,7 @@ class EntryListScreen(Screen):
         elif action == "bottom":
             self.list.end()
         elif action == "open":
-            self.app.set_status("Article view arrives in M7")
+            self.open_cursor_article()
         elif action == "toggle_read":
             self.toggle_read_cursor()
         elif action == "mark_read_down":

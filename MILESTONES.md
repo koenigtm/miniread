@@ -3,8 +3,8 @@
 *Draft, 2026-12-07; M0 complete 2026-12-19, M1 complete
 2026-12-19, M2 complete 2026-12-19, M3 complete 2026-12-19, M4
 complete 2026-12-19, M5 complete 2026-12-19, M6 complete
-2026-12-20.  M7–M10 are open; implementation has not started on them
-yet.*
+2026-12-20, M7 complete 2026-12-20.  M8–M10 are open; implementation
+has not started on them yet.*
 
 Each milestone ends in a **checkpoint**: a demonstrable, verifiable
 state.  Checklist items use `[x]` = done and `[ ]` = open.  A
@@ -317,23 +317,23 @@ fixture and unit tests (`tests/test_app_pty.py`,
 
 ## M7 — Article view
 
-- [ ] `render.py`: HTML → text renderer built on standard-library
+- [x] `render.py`: HTML → text renderer built on standard-library
       `html.parser.HTMLParser` (paragraphs, br, lists, nested
       blockquotes, tables → linearised text, `<pre>` preserved, links
       → `[n]` markers + numbered footer, images → `[image: alt]`,
       entity decoding via `html.unescape`, whitespace collapsing)
-- [ ] External renderer override (`[rendering] html_renderer` config)
+- [x] External renderer override (`[rendering] html_renderer` config)
       via `subprocess` (HTML goes to the command's stdin; non-zero
       exit falls back to the built-in renderer)
-- [ ] `ui/article.py`: pager with header, line and page scrolling,
+- [x] `ui/article.py`: pager with header, line and page scrolling,
       wrap at configured width, `SPACE`-at-end → next unread (config)
-- [ ] Link navigation: digit keys jump to link, `v` opens current link
+- [x] Link navigation: digit keys jump to link, `v` opens current link
       or entry URL in browser
-- [ ] Flag actions in pager (`m`, `b`) and `r` re-fetch content
-- [ ] Long-content strategy: content already in cache renders
+- [x] Flag actions in pager (`m`, `b`) and `r` re-fetch content
+- [x] Long-content strategy: content already in cache renders
       instantly; re-render from cached HTML on resize (no refetch)
 
-**Checkpoint 7:** read a real article from the live server end to end
+**Checkpoint 7 (done 2026-12-20):** read a real article from the live server end to end
 under a pty: `n`/`ENTER` opens the Tildes feed's newest unread entry
 in the pager (marked read — the entry list, the cache and the server
 agree), `SPACE` pages and — with short articles — advances to the
@@ -455,8 +455,8 @@ following only MANUAL.md.
 | M3 cache              | done        | done        |
 | M4 terminal foundation| done        | done        |
 | M5 shell + feed list  | done        | done        |
-| M6 entry list         | done        | done |
-| M7 article view       | open        | — |
+| M6 entry list         | done        | done        |
+| M7 article view       | done        | done        |
 | M8 feed management    | open        | — |
 | M9 polish + release   | open        | — |
 | M10 post-0.1          | open        | — |
@@ -757,3 +757,104 @@ parallel once M0 lands.
     `App.start_background`, cache invalidations and `http.get_text` for
     OPML.  The M6 code also added `:browser`, `:search`, `:sort`,
     `:save-entry` command handling in `app.py`.
+
+- **M7 article view (2026-12-20):**
+  - **Implementation:** `miniread.render` adds a stdlib
+    `HTMLParser`-based renderer (paragraphs/`br`, nested lists and
+    blockquotes, linearised tables, preserved `<pre>`, links as `[n]`
+    markers plus a numbered footer, `[image: alt]`, entity decoding,
+    whitespace collapsing, script/style dropping and tolerant parsing
+    of malformed HTML/void tags).  `render_html()` runs the configured
+    `[rendering] html_renderer` through `/bin/sh -c` with the HTML on
+    stdin, trims trailing newlines from stdout, and falls back to the
+    built-in renderer on non-zero exit, timeout or execution error
+    with a recorded warning.  `ArticleScreen` renders the cached HTML
+    of the parent entry list's cursor entry (including cached scraped
+    content), wraps at `rendering.text_width` (0 = terminal width
+    minus margins), scrolls by line/page and supports `g`/`G`/HOME/END,
+    `n`/`p` entry moves, `m`/`b` flags through the parent's sync
+    helpers, `1`–`9` link selection/scroll-to-marker, `v` detached
+    browser opening, `r` background re-fetch through `fetch_content`
+    and resize reflow with no refetch.  `EntryListScreen`'s `ENTER`
+    now pushes `ArticleScreen` via `App.open_article`;
+    `article` is registered in the live keybinding/help validation so
+    `[keybindings] article.*` overrides work.  The pager keeps no
+    content of its own and updates the parent entry/cache on fetch
+    completion even if the user has already navigated back.
+  - **Live verification details (2026-12-20):** under a pty with a
+    temporary `XDG_CACHE_HOME`
+    (`/tmp/opencode/live-m7-f9si0unv/xdg-cache/miniread/cache.db`)
+    against `http://eber/miniflux`: the feed list loaded 4 feeds /
+    602 unread; `n` selected Tildes Atom feed (300 unread), `ENTER`
+    opened its entry list (unread 1/300), and `ENTER` opened the newest
+    unread entry `410594` in the pager, marking it read (server
+    `status=read`, temp cache `status='read'`, unsynced pending
+    queue 0).  `1` showed link 1's Bloomberg URL on the status line;
+    `b` starred `410594` (server `status=read`, `starred=true`;
+    cache `starred=1`, `status='read'`, pending 0); `v` with
+    `:browser sleep 2 # %u` reported `Opening
+    https://www.bloomberg.com/graphics/2026-finland-lapland-mining/ in
+    browser` in 0.054 s while the UI remained alive; `q` repainted the
+    entry list with the `*` flag for read+starred `410594`.
+  - **Live checkpoint details (continued):** after moving to `410571`
+    and opening it (`ENTER`, marked read), `r` fetched the server
+    scraper's 2718-char YouTube page, stored it in the cache with
+    `reading_time=1` while leaving the server entry content unchanged
+    (no `update_content`), and re-rendered it (27 lines, 16 links);
+    `G` jumped to the footer (`[16] https://www.youtube.com/new`), `g`
+    returned to the top, and from the bottom `1` showed `Link 1:
+    https://www.youtube.com/` while jumping back to the in-text `[1]`
+    marker.  A subsequent background `r` followed immediately by `q`
+    returned to the entry list in 0.060 s (with the read row flag
+    visible) while the fetch remained active and finished 1.184 s
+    after `q`; reopening `410571` rendered the cached scraped content
+    instantly.  `SPACE` paged to the bottom of fetched `410571` without
+    marking `410570`, then at the end advanced to `410570` (marked
+    read); on 33-line `410570` one `SPACE` only paged (leaving `410542`
+    unread) and the next `SPACE` at the end advanced to `410542`
+    (marked read), giving three consecutive reads (`410571`, `410570`,
+    `410542`) by `ENTER`/`SPACE` while `410593` stayed unread.  `Q`
+    exited 0 with alternate-screen/cursor restoration and no
+    traceback.  After restarting in the same temp cache, the Tildes
+    starred view showed `410594` with the `*` flag at 1/1 (server
+    starred view total 1, `status=read`, `starred=true`) and `Q` again
+    exited 0 cleanly.
+  - **Live mutations and restoration:** the pre-existing starred entry
+    `406915` (read/starred) was temporarily unstarred via
+    `PUT /v1/entries/406915/bookmark` so the Tildes starred view would
+    contain only the entry starred during the checkpoint.  The run
+    mutated `410594` (read+starred), `410571` (read), `410570` (read)
+    and `410542` (read).  All were restored via `PUT /v1/entries`
+    (`status=unread` for the four entries), `PUT
+    /v1/entries/410594/bookmark` (unstar), and `PUT
+    /v1/entries/406915/bookmark` (restore star).  Final API state
+    matched the pre-run state: `410594` unread/unstarred (682-char
+    content), `410571` unread/unstarred (758), `410570`
+    unread/unstarred (1261), `410542` unread/unstarred (668),
+    `406915` read/starred (600); counters before/after were identical
+    (`reads {1078:5}`, `unreads {1078:300,1081:74,1084:120,1085:108}`)
+    and the only starred id was again `[406915]`.
+  - **Tests:** `tests/test_render.py` (rendering, links, entities,
+    malformed/void/script/style, external runner and fallback
+    warnings), `tests/test_article.py` (pager layout/wrapping/scroll,
+    link selection/jump/browser, mark/star sync/rollback, refetch
+    success/failure/background pop, config `open_read_on_next_unread`,
+    resize re-render without fetch, help/key dispatch/overrides), and
+    `tests/test_app_pty.py` adds a local pty Checkpoint 7 test against
+    the in-process fixture server with blockable fetch-content.  Full
+    suite: `328 passed, 4 skipped` (`python3 -m pytest -q`).
+  - **Open issues / notes for M8/M9:** the live server scraper is
+    external and occasionally rejects sites (`GET
+    /v1/entries/410594/fetch-content` returned HTTP 500 `fetcher:
+    access forbidden (403 status code)` on later checks) or returns
+    varying page sizes (410571 yielded 2698 or 2718 chars across
+    runs); the client correctly treats failures as status errors and
+    stores successful results without updating server content.  M8
+    should replace the feed-list `a`/`A`/`e`/`D`/`x` placeholders using
+    `App.open_prompt` (pre-filled), `App.request_confirm`,
+    `App.start_background`, cache invalidation helpers and
+    `http.get_text` for OPML, and still needs the `app_choose` picker
+    for multi-subscription discovery.  M9 still owns macro support,
+    full keybinding/man-page documentation, theming, performance and
+    crash-safety audit; `article.*` config keybindings and terminal
+    restore are already covered.

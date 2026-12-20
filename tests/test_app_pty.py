@@ -59,6 +59,9 @@ class FakeServer:
         self.refresh_finished = threading.Event()
         self.block_refresh = False
         self.fetch_content_empty = False
+        self.block_fetch_content = False
+        self.fetch_content_started = threading.Event()
+        self.fetch_content_release = threading.Event()
         self.saved: list[int] = []
         self.entry_updates: list[tuple[list[int], str]] = []
         self._server: ThreadingHTTPServer | None = None
@@ -219,6 +222,9 @@ class FakeServer:
                 )
                 if fetch_match:
                     entry_id = int(fetch_match.group(1))
+                    server_state.fetch_content_started.set()
+                    if server_state.block_fetch_content:
+                        server_state.fetch_content_release.wait(5.0)
                     if server_state.entry_by_id(entry_id) is None:
                         self._send_json(
                             {"error_message": "entry not found"}, status=404
@@ -335,6 +341,7 @@ class FakeServer:
 
     def stop(self) -> None:
         self.refresh_release.set()
+        self.fetch_content_release.set()
         server, thread = self._server, self._thread
         self._server = None
         self._thread = None
@@ -1245,3 +1252,347 @@ def test_pty_checkpoint6_offline_cache_pending_and_reconnect_flush(
         assert proc3.wait_exit() == 0
     finally:
         proc3.close()
+
+
+# ---------------------------------------------------------------------------
+# M7 article view end-to-end pty tests
+
+
+def _install_m7_fixture(server: FakeServer) -> None:
+    """Install three unread Example Feed entries: two short, one long with links."""
+    filler_before = "".join(
+        f"<p>Filler paragraph {i} before the first link target.</p>"
+        for i in range(1, 31)
+    )
+    filler_after = "".join(
+        f"<p>Filler paragraph {i} between the two link targets.</p>"
+        for i in range(1, 31)
+    )
+    long_html = (
+        "<p>Intro paragraph at the very top.</p>"
+        f"{filler_before}"
+        '<p>First target <a href="https://example.com/link-one">one</a>.</p>'
+        f"{filler_after}"
+        '<p>Second target <a href="https://example.com/link-two">two</a>.</p>'
+    )
+    server.entries["entries"] = [
+        _clone_entry(
+            server,
+            101,
+            entry_id=101,
+            title="Short one",
+            url="https://example.com/entries/m7-1",
+            status="unread",
+            content="<p>Short first article.</p>",
+            published_at="2026-12-18T10:00:00Z",
+            created_at="2026-12-18T10:01:00Z",
+            changed_at="2026-12-18T10:01:00Z",
+        ),
+        _clone_entry(
+            server,
+            101,
+            entry_id=103,
+            title="Short two",
+            url="https://example.com/entries/m7-2",
+            status="unread",
+            content="<p>Short second article.</p>",
+            published_at="2026-12-17T10:00:00Z",
+            created_at="2026-12-17T10:01:00Z",
+            changed_at="2026-12-17T10:01:00Z",
+        ),
+        _clone_entry(
+            server,
+            101,
+            104,
+            title="Linked article",
+            url="https://example.com/entries/m7-3",
+            status="unread",
+            content=long_html,
+            published_at="2026-12-16T10:00:00Z",
+            created_at="2026-12-16T10:01:00Z",
+            changed_at="2026-12-16T10:01:00Z",
+        ),
+    ]
+    server.unreads = {"11": 3, "12": 0}
+
+
+def test_pty_checkpoint7_article_view_scroll_links_star_refetch_and_back(
+    fake_server: FakeServer, tmp_path: Path
+) -> None:
+    _install_m7_fixture(fake_server)
+    proc = run_miniread(fake_server, tmp_path)
+    try:
+        proc.wait_for(
+            lambda t: "miniread — 2 feeds, 3 unread" in t
+            and "Connected — 2 feeds, 3 unread" in t
+            and "Example Feed" in t
+        )
+        # Open/close help once to clear the Connected status message.
+        proc.send("?")
+        proc.wait_for(lambda t: "Help — Feed list" in t)
+        offset = proc.mark()
+        proc.send("q")
+        proc.wait_for_since(
+            offset, lambda t: "All — 3 unread — ? help, Q quit" in t
+        )
+        # Open Example Feed's unread entry list (3 rows, newest first).
+        offset = proc.mark()
+        proc.send("j")
+        proc.wait_for_since(
+            offset, lambda t: "Example Feed — 3 unread — ? help, Q quit" in t
+        )
+        offset = proc.mark()
+        proc.send("\r")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Example Feed — unread —" in t
+            and "Loaded 3 entries from Example Feed" in t
+            and "1/3" in t
+            and "Short one" in t,
+        )
+
+        # ENTER opens the newest unread entry in the pager and marks it read.
+        offset = proc.mark()
+        proc.send("\r")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Short one — Example Feed — 2026-12-18 10:00 UTC" in t
+            and "Short first article." in t
+            and "Marked read: Short one" in t,
+        )
+        _wait_until(
+            lambda: fake_server.entry_by_id(101)["status"] == "read",
+            what="entry 101 read on server when opened",
+        )
+        _wait_until(
+            lambda: _cache_query(
+                tmp_path, "SELECT status FROM entries WHERE id = 101"
+            )
+            == [("read",)]
+            and _cache_query(
+                tmp_path,
+                "SELECT COUNT(*) FROM pending_writes WHERE synced_at IS NULL",
+            )
+            == [(0,)],
+            what="entry 101 read in cache with empty pending queue",
+        )
+
+        # Help overlay works on the article screen and q returns to the pager.
+        offset = proc.mark()
+        proc.send("?")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Help — Article" in t
+            and "Select link n" in t
+            and "Back to the entry list" in t,
+        )
+        offset = proc.mark()
+        proc.send("q")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Short first article." in t,
+        )
+
+        # SPACE at the end of short articles advances to the next unread entry,
+        # marking each one read on the list, cache and server.
+        offset = proc.mark()
+        proc.send(" ")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Marked read: Short two" in t
+            and "second article" in t,
+        )
+        _wait_until(
+            lambda: fake_server.entry_by_id(103)["status"] == "read"
+            and _cache_query(
+                tmp_path, "SELECT status FROM entries WHERE id = 103"
+            )
+            == [("read",)],
+            what="entry 103 read through pager advance",
+        )
+        offset = proc.mark()
+        proc.send("f")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Marked read: Linked article" in t
+            and "Intro paragraph at the very top." in t,
+        )
+        _wait_until(
+            lambda: fake_server.entry_by_id(104)["status"] == "read"
+            and _cache_query(
+                tmp_path, "SELECT status FROM entries WHERE id = 104"
+            )
+            == [("read",)],
+            what="entry 104 read through pager advance",
+        )
+        for entry_id in (101, 103, 104):
+            assert fake_server.entry_by_id(entry_id)["status"] == "read"
+        _wait_until(
+            lambda: _cache_query(
+                tmp_path,
+                "SELECT COUNT(*) FROM pending_writes WHERE synced_at IS NULL",
+            )
+            == [(0,)],
+            what="empty pending queue after three article reads",
+        )
+
+        # The pager scrolls within the long article; g/G jump to top/bottom.
+        offset = proc.mark()
+        proc.send("G")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Second target" in t and "[2] https://example.com/link-two" in t,
+        )
+        offset = proc.mark()
+        proc.send("g")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Intro paragraph at the very top." in t,
+        )
+
+        # 1/2 select links, show the URL in the status line and scroll to marker.
+        offset = proc.mark()
+        proc.send("1")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Link 1: https://example.com/link-one" in t
+            and "First target" in t,
+        )
+        offset = proc.mark()
+        proc.send("2")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Second target" in t
+            and "https://example.com/link-two" in t,
+        )
+
+        # v opens the selected link detached (non-blocking).
+        offset = proc.mark()
+        proc.send(":browser true %u\r")
+        proc.wait_for_since(offset, lambda t: "Browser command: true %u" in t)
+        offset = proc.mark()
+        proc.send("v")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Opening https://example.com/link-two in browser" in t,
+        )
+        assert proc.proc.poll() is None
+
+        # b toggles starred through the parent entry list and syncs server/cache.
+        offset = proc.mark()
+        proc.send("b")
+        _wait_until(
+            lambda: bool(fake_server.entry_by_id(104)["starred"]),
+            what="entry 104 starred on server from pager",
+        )
+        proc.wait_for_since(offset, lambda t: "Starred: Linked article" in t)
+        _wait_until(
+            lambda: _cache_query(
+                tmp_path, "SELECT starred FROM entries WHERE id = 104"
+            )
+            == [(1,)],
+            what="entry 104 starred in cache",
+        )
+
+        # r re-fetches full content from the server scraper and re-renders.
+        offset = proc.mark()
+        proc.send("r")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Fetched full content for Linked article" in t
+            and "Scraped full content for entry 104" in t,
+        )
+        assert any(
+            method == "GET" and path == "/v1/entries/104/fetch-content"
+            for method, path, _query in fake_server.calls
+        )
+        _wait_until(
+            lambda: any(
+                "Scraped full content for entry 104" in (row[0] or "")
+                for row in _cache_query(
+                    tmp_path, "SELECT content FROM entries WHERE id = 104"
+                )
+            ),
+            what="scraped content cached from pager",
+        )
+
+        # r in the background while q returns to the entry list immediately.
+        fake_server.block_fetch_content = True
+        fake_server.fetch_content_started.clear()
+        fake_server.fetch_content_release.clear()
+        fetch_calls_before = len(
+            [
+                call
+                for call in fake_server.calls
+                if call[0] == "GET" and call[1].endswith("/fetch-content")
+            ]
+        )
+        proc.send("r")
+        assert fake_server.fetch_content_started.wait(2.0)
+        offset = proc.mark()
+        proc.send("q")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Example Feed — unread —" in t
+            and "Linked article" in t,
+        )
+        assert proc.proc.poll() is None
+        assert not fake_server.fetch_content_release.is_set()
+        fake_server.fetch_content_release.set()
+        _wait_until(
+            lambda: _cache_query(
+                tmp_path,
+                "SELECT COUNT(*) FROM pending_writes WHERE synced_at IS NULL",
+            )
+            == [(0,)],
+            what="pending queue idle after background refetch returned",
+        )
+        _wait_until(
+            lambda: any(
+                "Scraped full content for entry 104" in (row[0] or "")
+                for row in _cache_query(
+                    tmp_path, "SELECT content FROM entries WHERE id = 104"
+                )
+            ),
+            what="scraped content still cached after q",
+        )
+        # Reopening the cursor article renders cached scraped HTML with no
+        # additional fetch request.
+        fetch_calls_after = len(
+            [
+                call
+                for call in fake_server.calls
+                if call[0] == "GET" and call[1].endswith("/fetch-content")
+            ]
+        )
+        offset = proc.mark()
+        proc.send("\r")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Linked article — Example Feed — 2026-12-16 10:00 UTC" in t
+            and "Scraped full content for entry 104" in t,
+        )
+        # The parent list row shows the entry now starred.
+        assert fake_server.entry_by_id(104)["starred"] is True
+        assert (
+            len(
+                [
+                    call
+                    for call in fake_server.calls
+                    if call[0] == "GET" and call[1].endswith("/fetch-content")
+                ]
+            )
+            == fetch_calls_after
+        )
+        assert fetch_calls_after == fetch_calls_before + 1
+
+        # Q quits cleanly and restores the terminal.
+        proc.send("Q")
+        code = proc.wait_exit()
+        raw = proc.raw.decode("utf-8", errors="replace")
+        assert code == 0
+        assert "Traceback" not in proc.text
+        assert "\x1b[?1049l" in raw
+    finally:
+        fake_server.fetch_content_release.set()
+        proc.close()

@@ -297,6 +297,7 @@ class App:
 
     # -- keybindings ----------------------------------------------------
     def _screen_binding_sets(self) -> dict[str, tuple[Binding, ...]]:
+        from .ui.article import ArticleScreen
         from .ui.entrylist import EntryListScreen
         from .ui.feedlist import FeedListScreen
         from .ui.help import HelpScreen
@@ -305,6 +306,7 @@ class App:
             "global": GLOBAL_BINDINGS,
             "feedlist": FeedListScreen.default_bindings,
             "entrylist": EntryListScreen.default_bindings,
+            "article": ArticleScreen.default_bindings,
             "help": HelpScreen.default_bindings,
         }
 
@@ -486,6 +488,13 @@ class App:
         from .ui.entrylist import EntryListScreen
 
         screen = EntryListScreen(self, source)
+        self.push_screen(screen)
+        return screen
+
+    def open_article(self, parent: Any) -> Screen:
+        from .ui.article import ArticleScreen
+
+        screen = ArticleScreen(self, parent)
         self.push_screen(screen)
         return screen
 
