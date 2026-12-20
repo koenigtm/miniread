@@ -544,3 +544,82 @@ def test_open_prompt_generic_supports_initial_and_callback(app: App) -> None:
     app.handle_key(Key("ENTER"))
     assert submitted == ["abcd"]
     assert app.prompt is None
+
+
+def test_open_choose_modal_picker_jk_select_and_render(app: App) -> None:
+    screen = DummyScreen(app)
+    app.push_screen(screen)
+    selected: list[Any] = []
+    app.app_choose(
+        "Pick one",
+        [{"name": "one"}, {"name": "two"}, {"name": "three"}],
+        selected.append,
+        label=lambda item: str(item["name"]).upper(),
+    )
+    assert app.choose_state is not None
+    assert app.status_line()[0] == "j/k move — ENTER select — ESC cancel"
+
+    frame = FakeFrame()
+    app.frame = frame
+    app.render()
+    assert frame.header == "Pick one"
+    assert [row.text for row in frame.listed.items] == [
+        "> ONE",
+        "  TWO",
+        "  THREE",
+    ]
+
+    app.handle_key(Key("j", "j"))
+    app.handle_key(Key("DOWN"))
+    app.handle_key(Key("j", "j"))  # clamped at the end
+    app.render()
+    assert [row.text for row in frame.listed.items][2] == "> THREE"
+
+    app.handle_key(Key("k", "k"))
+    app.handle_key(Key("UP"))
+    app.render()
+    assert [row.text for row in frame.listed.items][0].startswith("> ")
+    assert frame.listed.items[0].text == "> ONE"
+
+    app.handle_key(Key("G", "G"))
+    app.render()
+    assert [row.text for row in frame.listed.items][2] == "> THREE"
+    app.handle_key(Key("g", "g"))
+    app.render()
+    assert app.choose_state is not None and app.choose_state.cursor == 0
+    assert frame.listed.items[0].text == "> ONE"
+    app.handle_key(Key("j", "j"))
+    app.handle_key(Key("ENTER"))
+    assert app.choose_state is None
+    assert selected == [{"name": "two"}]
+
+
+def test_open_choose_cancel_esc_q_and_Q_quit(app: App) -> None:
+    screen = DummyScreen(app)
+    app.push_screen(screen)
+    selected: list[Any] = []
+    cancelled: list[str] = []
+
+    app.open_choose(
+        "Pick",
+        ["a", "b"],
+        selected.append,
+        on_cancel=lambda: cancelled.append("esc"),
+    )
+    app.handle_key(Key("ESC"))
+    assert app.choose_state is None
+    assert selected == []
+    assert cancelled == ["esc"]
+
+    app.open_choose("Pick", ["a"], selected.append)
+    app.handle_key(Key("q", "q"))
+    assert app.choose_state is None
+    assert app.status_message == "Cancelled"
+    assert app.current is screen
+
+    app.open_choose("Pick", [], selected.append)
+    app.handle_key(Key("ENTER"))  # empty picker stays open and ignores ENTER
+    assert app.choose_state is not None
+    app.handle_key(Key("Q", "Q"))
+    assert app.choose_state is None
+    assert app.running is False

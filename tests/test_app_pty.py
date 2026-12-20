@@ -24,6 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
+from xml.sax.saxutils import quoteattr
 
 import pytest
 
@@ -64,6 +65,16 @@ class FakeServer:
         self.fetch_content_release = threading.Event()
         self.saved: list[int] = []
         self.entry_updates: list[tuple[list[int], str]] = []
+        self.discover_results: list[dict[str, Any]] = [
+            {
+                "title": "Example New Feed",
+                "url": "https://example.com/new.xml",
+                "type": "rss",
+            }
+        ]
+        self.discovered_titles: dict[str, str] = {}
+        self.next_feed_id = 100
+        self.next_category_id = 10
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.port = 0
@@ -73,6 +84,64 @@ class FakeServer:
             if int(entry["id"]) == int(entry_id):
                 return entry
         return None
+
+    def feed_by_id(self, feed_id: int) -> dict[str, Any] | None:
+        for feed in self.feeds:
+            if int(feed["id"]) == int(feed_id):
+                return feed
+        return None
+
+    def category_by_id(self, category_id: int) -> dict[str, Any] | None:
+        for category in self.categories:
+            if int(category["id"]) == int(category_id):
+                return category
+        return None
+
+    def _remove_entries_for_feeds(self, feed_ids: set[int]) -> None:
+        self.entries["entries"] = [
+            entry
+            for entry in self.entries["entries"]
+            if int(entry.get("feed_id", 0)) not in feed_ids
+        ]
+        for feed_id in feed_ids:
+            self.unreads.pop(str(feed_id), None)
+
+    def opml_xml(self) -> str:
+        lines = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<opml version="2.0">',
+            "  <head>",
+            "    <title>Miniflux</title>",
+            "  </head>",
+            "  <body>",
+        ]
+        for category in sorted(
+            self.categories,
+            key=lambda item: (str(item.get("title") or "").casefold(), int(item["id"])),
+        ):
+            lines.append(
+                f"    <outline text={quoteattr(str(category.get('title') or ''))}>"
+            )
+            for feed in sorted(
+                self.feeds,
+                key=lambda item: (str(item.get("title") or "").casefold(), int(item["id"])),
+            ):
+                nested = feed.get("category") or {}
+                if int(nested.get("id", 0)) != int(category["id"]):
+                    continue
+                title = str(feed.get("title") or "")
+                xml_url = str(feed.get("feed_url") or "")
+                html_url = str(feed.get("site_url") or "")
+                lines.append(
+                    "      <outline type=\"rss\""
+                    f" text={quoteattr(title)}"
+                    f" title={quoteattr(title)}"
+                    f" xmlUrl={quoteattr(xml_url)}"
+                    f" htmlUrl={quoteattr(html_url)}/>"
+                )
+            lines.append("    </outline>")
+        lines.extend(["  </body>", "</opml>", ""])
+        return "\n".join(lines)
 
     def _entries_page(
         self,
@@ -201,6 +270,16 @@ class FakeServer:
                         }
                     )
                     return
+                if path == "/v1/export":
+                    payload = server_state.opml_xml().encode("utf-8")
+                    self.send_response(200)
+                    self.send_header(
+                        "Content-Type", "text/xml; charset=utf-8"
+                    )
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
                 feed_match = re.fullmatch(r"/v1/feeds/(\d+)/entries", path)
                 category_match = re.fullmatch(
                     r"/v1/categories/(\d+)/entries", path
@@ -300,6 +379,61 @@ class FakeServer:
                 if re.fullmatch(r"/v1/categories/\d+/refresh", path):
                     self._send_empty(204)
                     return
+                feed_update = re.fullmatch(r"/v1/feeds/(\d+)", path)
+                if feed_update:
+                    payload = json.loads(body.decode("utf-8") or "{}")
+                    feed = server_state.feed_by_id(int(feed_update.group(1)))
+                    if feed is None:
+                        self._send_json(
+                            {"error_message": "feed not found"}, status=404
+                        )
+                        return
+                    if "title" in payload:
+                        feed["title"] = str(payload["title"])
+                    if "category_id" in payload:
+                        category = server_state.category_by_id(
+                            int(payload["category_id"])
+                        )
+                        if category is None:
+                            self._send_json(
+                                {"error_message": "category not found"},
+                                status=400,
+                            )
+                            return
+                        feed["category"] = dict(category)
+                    self._send_json(feed, status=201)
+                    return
+                category_update = re.fullmatch(
+                    r"/v1/categories/(\d+)", path
+                )
+                if category_update:
+                    payload = json.loads(body.decode("utf-8") or "{}")
+                    category = server_state.category_by_id(
+                        int(category_update.group(1))
+                    )
+                    if category is None:
+                        self._send_json(
+                            {"error_message": "category not found"},
+                            status=404,
+                        )
+                        return
+                    if "title" in payload:
+                        title = str(payload["title"])
+                        category["title"] = title
+                        for feed in server_state.feeds:
+                            nested = feed.get("category")
+                            if (
+                                isinstance(nested, dict)
+                                and int(nested.get("id", 0))
+                                == int(category["id"])
+                            ):
+                                nested["title"] = title
+                    if "hide_globally" in payload:
+                        category["hide_globally"] = bool(
+                            payload["hide_globally"]
+                        )
+                    self._send_json(category, status=201)
+                    return
                 if re.fullmatch(r"/v1/feeds/\d+/mark-all-as-read", path):
                     feed_id = int(path.split("/")[3])
                     server_state.unreads[str(feed_id)] = 0
@@ -317,8 +451,86 @@ class FakeServer:
             def do_POST(self) -> None:  # noqa: N802
                 method, path, parsed = self._record()
                 length = int(self.headers.get("Content-Length") or 0)
-                if length:
-                    self.rfile.read(length)
+                body = self.rfile.read(length) if length else b""
+                if path == "/v1/discover":
+                    payload = json.loads(body.decode("utf-8") or "{}")
+                    url = str(payload.get("url") or "")
+                    for subscription in server_state.discover_results:
+                        if subscription.get("url") and subscription.get("title"):
+                            server_state.discovered_titles[
+                                str(subscription["url"])
+                            ] = str(subscription["title"])
+                    self._send_json(server_state.discover_results)
+                    return
+                if path == "/v1/feeds":
+                    payload = json.loads(body.decode("utf-8") or "{}")
+                    feed_url = str(payload.get("feed_url") or "")
+                    category_id = payload.get("category_id")
+                    if category_id in (None, 0):
+                        category = (
+                            server_state.categories[0]
+                            if server_state.categories
+                            else None
+                        )
+                    else:
+                        category = server_state.category_by_id(
+                            int(category_id)
+                        )
+                    if category is None or not feed_url:
+                        self._send_json(
+                            {"error_message": "invalid feed creation request"},
+                            status=400,
+                        )
+                        return
+                    feed_id = server_state.next_feed_id
+                    server_state.next_feed_id += 1
+                    title = server_state.discovered_titles.get(
+                        feed_url, f"Feed {feed_id}"
+                    )
+                    server_state.feeds.append(
+                        {
+                            "id": feed_id,
+                            "user_id": 7,
+                            "feed_url": feed_url,
+                            "site_url": feed_url,
+                            "title": title,
+                            "description": "",
+                            "checked_at": "2026-12-18T12:10:00Z",
+                            "next_check_at": "2026-12-18T13:10:00Z",
+                            "parsing_error_message": "",
+                            "parsing_error_count": 0,
+                            "disabled": False,
+                            "category": dict(category),
+                        }
+                    )
+                    server_state.unreads[str(feed_id)] = 0
+                    self._send_json({"feed_id": feed_id}, status=201)
+                    return
+                if path == "/v1/categories":
+                    payload = json.loads(body.decode("utf-8") or "{}")
+                    title = str(payload.get("title") or "").strip()
+                    if not title or any(
+                        str(category.get("title") or "").casefold()
+                        == title.casefold()
+                        for category in server_state.categories
+                    ):
+                        self._send_json(
+                            {"error_message": "invalid category title"},
+                            status=400,
+                        )
+                        return
+                    category = {
+                        "id": server_state.next_category_id,
+                        "title": title,
+                        "user_id": 7,
+                        "hide_globally": bool(
+                            payload.get("hide_globally", False)
+                        ),
+                    }
+                    server_state.next_category_id += 1
+                    server_state.categories.append(category)
+                    self._send_json(category, status=201)
+                    return
                 save_match = re.fullmatch(r"/v1/entries/(\d+)/save", path)
                 if save_match:
                     entry_id = int(save_match.group(1))
@@ -328,6 +540,52 @@ class FakeServer:
                         )
                         return
                     server_state.saved.append(entry_id)
+                    self._send_empty(204)
+                    return
+                self._send_json({"error_message": "not found"}, status=404)
+
+            def do_DELETE(self) -> None:  # noqa: N802
+                method, path, parsed = self._record()
+                feed_match = re.fullmatch(r"/v1/feeds/(\d+)", path)
+                if feed_match:
+                    feed_id = int(feed_match.group(1))
+                    feed = server_state.feed_by_id(feed_id)
+                    if feed is None:
+                        self._send_json(
+                            {"error_message": "feed not found"}, status=404
+                        )
+                        return
+                    server_state.feeds.remove(feed)
+                    server_state._remove_entries_for_feeds({feed_id})
+                    self._send_empty(204)
+                    return
+                category_match = re.fullmatch(
+                    r"/v1/categories/(\d+)", path
+                )
+                if category_match:
+                    category_id = int(category_match.group(1))
+                    category = server_state.category_by_id(category_id)
+                    if category is None:
+                        self._send_json(
+                            {"error_message": "category not found"},
+                            status=404,
+                        )
+                        return
+                    feed_ids = {
+                        int(feed["id"])
+                        for feed in server_state.feeds
+                        if int(
+                            (feed.get("category") or {}).get("id", 0)
+                        )
+                        == category_id
+                    }
+                    server_state.feeds = [
+                        feed
+                        for feed in server_state.feeds
+                        if int(feed["id"]) not in feed_ids
+                    ]
+                    server_state._remove_entries_for_feeds(feed_ids)
+                    server_state.categories.remove(category)
                     self._send_empty(204)
                     return
                 self._send_json({"error_message": "not found"}, status=404)
@@ -1595,4 +1853,198 @@ def test_pty_checkpoint7_article_view_scroll_links_star_refetch_and_back(
         assert "\x1b[?1049l" in raw
     finally:
         fake_server.fetch_content_release.set()
+        proc.close()
+
+# ---------------------------------------------------------------------------
+# M8 feed management end-to-end pty tests
+
+
+def test_pty_checkpoint8_feed_and_category_management_opml_and_guard(
+    fake_server: FakeServer, tmp_path: Path
+) -> None:
+    fake_server.discover_results = [
+        {
+            "title": "Tigerdata Blog",
+            "url": "https://www.timescale.com/blog/rss/",
+            "type": "rss",
+        }
+    ]
+    proc = run_miniread(fake_server, tmp_path)
+    try:
+        proc.wait_for(
+            lambda t: "miniread — 2 feeds, 1 unread" in t
+            and "Connected — 2 feeds, 1 unread" in t
+            and "Example Feed" in t
+            and "Another Feed" in t
+        )
+
+        # a: URL -> discover (one subscription) -> default category -> feed added.
+        offset = proc.mark()
+        proc.send("a")
+        proc.wait_for_since(offset, lambda t: "Feed URL:" in t)
+        proc.send("https://www.timescale.com/blog/rss/\r")
+        proc.wait_for_since(
+            offset, lambda t: "Category (empty = server default):" in t
+        )
+        proc.send("\r")
+        proc.wait_for_since(
+            offset,
+            lambda t: "feed added: Tigerdata Blog" in t
+            and "Tigerdata Blog" in t,
+        )
+        new_feed = next(
+            feed
+            for feed in fake_server.feeds
+            if feed["feed_url"] == "https://www.timescale.com/blog/rss/"
+        )
+        new_feed_id = int(new_feed["id"])
+        assert new_feed["title"] == "Tigerdata Blog"
+        assert int(new_feed["category"]["id"]) == 1  # server default All
+
+        # e on the feed: pre-filled title edited in place, then pre-filled
+        # category accepted, PUT /v1/feeds/{id}.
+        proc.send("1")  # jump to category All (first)
+        proc.send("j")
+        proc.send("j")  # Example Feed, Tigerdata Blog
+        offset = proc.mark()
+        proc.send("e")
+        proc.wait_for_since(offset, lambda t: "Feed title" in t)
+        offset = proc.mark()
+        proc.send(" Renamed")
+        proc.wait_for_since(offset, lambda t: "Renamed" in t)
+        offset = proc.mark()
+        proc.send("\r")
+        proc.wait_for_since(offset, lambda t: "Category: All" in t)
+        offset = proc.mark()
+        proc.send("\r")
+        proc.wait_for_since(
+            offset, lambda t: "feed updated: Tigerdata Blog Renamed" in t
+        )
+        assert fake_server.feed_by_id(new_feed_id)["title"] == (
+            "Tigerdata Blog Renamed"
+        )
+
+        # D + y deletes the feed; list repaints without it.
+        offset = proc.mark()
+        proc.send("D")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Delete feed 'Tigerdata Blog Renamed'?" in t
+            and "[y/N]" in t,
+        )
+        offset = proc.mark()
+        proc.send("y")
+        proc.wait_for_since(
+            offset,
+            lambda t: "feed deleted: Tigerdata Blog Renamed" in t,
+        )
+        assert fake_server.feed_by_id(new_feed_id) is None
+        assert len(fake_server.feeds) == 2
+
+        # Category round-trip: A creates, 2 jumps to it, e renames.
+        offset = proc.mark()
+        proc.send("A")
+        proc.wait_for_since(offset, lambda t: "Category name:" in t)
+        proc.send("M8 Test Category\r")
+        proc.wait_for_since(
+            offset,
+            lambda t: "category created: M8 Test Category" in t
+            and "M8 Test Category" in t,
+        )
+        assert any(
+            category["title"] == "M8 Test Category"
+            for category in fake_server.categories
+        )
+        sorted_titles = sorted(
+            [str(category["title"]) for category in fake_server.categories],
+            key=str.casefold,
+        )
+        assert sorted_titles[1] == "M8 Test Category"
+        offset = proc.mark()
+        proc.send("2")
+        proc.send("e")
+        proc.wait_for_since(offset, lambda t: "name" in t)
+        offset = proc.mark()
+        proc.send(" Renamed")
+        proc.wait_for_since(offset, lambda t: "Renamed" in t)
+        offset = proc.mark()
+        proc.send("\r")
+        proc.wait_for_since(
+            offset, lambda t: "category renamed" in t
+        )
+        renamed_category = next(
+            category
+            for category in fake_server.categories
+            if category["title"] == "M8 Test Category Renamed"
+        )
+        renamed_category_id = int(renamed_category["id"])
+
+        # D + y deletes the now-empty category; feeds stay intact.
+        offset = proc.mark()
+        proc.send("D")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Delete category 'M8 Test Category Renamed'?" in t
+            and "[y/N]" in t,
+        )
+        offset = proc.mark()
+        proc.send("y")
+        proc.wait_for_since(
+            offset,
+            lambda t: "category deleted: M8 Test Category Renamed" in t,
+        )
+        assert fake_server.category_by_id(renamed_category_id) is None
+        assert len(fake_server.feeds) == 2
+
+        # x exports valid OPML 2.0 to ~/miniread.opml.
+        offset = proc.mark()
+        proc.send("x")
+        proc.wait_for_since(
+            offset, lambda t: "Export OPML to: ~/miniread.opml" in t
+        )
+        offset = proc.mark()
+        proc.send("\r")
+        export_path = tmp_path / "home" / "miniread.opml"
+        proc.wait_for_since(
+            offset, lambda t: f"OPML exported to {export_path}" in t
+        )
+        import xml.etree.ElementTree as ET
+
+        root = ET.parse(export_path).getroot()
+        assert root.tag == "opml"
+        assert root.attrib.get("version") == "2.0"
+        feed_outlines = [
+            outline
+            for outline in root.iter("outline")
+            if outline.attrib.get("type") == "rss"
+        ]
+        assert len(feed_outlines) == len(fake_server.feeds) == 2
+        assert {outline.attrib["xmlUrl"] for outline in feed_outlines} == {
+            str(feed["feed_url"]) for feed in fake_server.feeds
+        }
+
+        # D on non-empty All is refused without a confirmation or request.
+        offset = proc.mark()
+        proc.send("1")
+        proc.send("D")
+        proc.wait_for_since(
+            offset,
+            lambda t: "Category 'All' still has 1 feed(s) "
+            "— move or delete them first" in t,
+        )
+        assert not any(
+            method == "DELETE" and path == "/v1/categories/1"
+            for method, path, _query in fake_server.calls
+        )
+        assert len(fake_server.feeds) == 2
+        assert fake_server.category_by_id(1) is not None
+
+        # Q quits cleanly and restores the terminal.
+        proc.send("Q")
+        code = proc.wait_exit()
+        raw = proc.raw.decode("utf-8", errors="replace")
+        assert code == 0
+        assert "Traceback" not in proc.text
+        assert "\x1b[?1049l" in raw
+    finally:
         proc.close()

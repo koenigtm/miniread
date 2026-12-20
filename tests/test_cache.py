@@ -15,6 +15,8 @@ from miniread.cache import (
     CacheError,
     PendingWrite,
     cache_clear,
+    cache_forget_category,
+    cache_forget_feed,
     cache_unread_counts,
     default_cache_path,
     rebuild_cache,
@@ -531,6 +533,61 @@ def test_rebuild_cache_validates_responses(tmp_path: Path) -> None:
             rebuild_cache(BadClient(), cache)
         with pytest.raises(CacheError):
             rebuild_cache(FakeApiClient(), cache, page_size=0)
+    finally:
+        cache.close()
+
+
+def test_forget_feed_removes_feed_entries_and_pending_writes(tmp_path: Path) -> None:
+    cache = make_cache(tmp_path)
+    try:
+        seed(cache)
+        cache.pending_add(101, "status", "read")
+        cache.pending_add(102, "starred", True)
+
+        assert cache.feed(11) is not None
+        assert cache.forget_feed(11) is True
+        assert cache.forget_feed(11) is False
+        assert cache.feed(11) is None
+        assert cache.feed(12) is not None
+        assert [entry["id"] for entry in cache.entries()] == [102]
+        remaining = {write.entry_id for write in cache.pending_list()}
+        assert remaining == {102}
+        # The module-level helper delegates to the same operation.
+        assert cache_forget_feed(cache, 12) is True
+        assert cache.feeds() == []
+    finally:
+        cache.close()
+
+
+def test_forget_category_removes_only_the_category(tmp_path: Path) -> None:
+    cache = make_cache(tmp_path)
+    try:
+        seed(cache)
+        before_feeds = cache.feeds()
+        before_entries = cache.entries()
+        before_total = cache.unread_counts().total
+        cache.store_category({"id": 3, "title": "Empty"})
+        assert cache_forget_category(cache, 3) is True
+        assert cache_forget_category(cache, 3) is False
+        assert [category["id"] for category in cache.categories()] == [1, 2]
+        # Feeds and entries are untouched.
+        assert cache.feeds() == before_feeds
+        assert cache.entries() == before_entries
+        assert cache.unread_counts().total == before_total
+    finally:
+        cache.close()
+
+
+def test_forget_category_detaches_stale_feed_references_without_deleting(
+    tmp_path: Path,
+) -> None:
+    cache = make_cache(tmp_path)
+    try:
+        seed(cache)
+        cache.forget_category(2)
+        assert cache.feed(12) is not None
+        assert "category" not in cache.feed(12)
+        assert len(cache.feeds()) == 2
     finally:
         cache.close()
 

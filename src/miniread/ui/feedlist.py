@@ -1,9 +1,11 @@
-"""Feed list ("group buffer") screen for miniread (M5).
+"""Feed list ("group buffer") screen for miniread (M5/M8).
 
 Renders categories and their feeds with unread counters, error badges and
 last-check ages, and implements navigation, refresh (background threads),
-catch-up with confirmation, category jumps, reload and feed-management
-placeholders (implemented in M8).
+catch-up with confirmation, category jumps, reload and feed management:
+add/edit/delete feeds, category create/rename/delete (empty categories
+only), and OPML export.  All mutations run as background jobs; callbacks on
+the main thread apply the server snapshot and keep the cache in sync.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import curses
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from ..app import Binding, Screen
@@ -26,6 +29,7 @@ __all__ = [
     "FeedListSnapshot",
     "align_left_right",
     "format_age",
+    "format_subscription",
     "make_cache_snapshot",
     "make_server_snapshot",
 ]
@@ -171,6 +175,29 @@ def make_cache_snapshot(cache: Any) -> FeedListSnapshot:
     )
 
 
+def _feed_category_id(feed: dict[str, Any]) -> Any:
+    nested = feed.get("category")
+    if isinstance(nested, dict):
+        return nested.get("id")
+    return feed.get("category_id")
+
+
+_NO_CHANGES = object()
+
+
+def format_subscription(subscription: dict[str, Any]) -> str:
+    """Format one discovery result for the app_choose picker."""
+    title = str(subscription.get("title") or "").strip()
+    url = str(subscription.get("url") or "").strip()
+    kind = str(subscription.get("type") or "").strip()
+    main = title or url or "(unnamed subscription)"
+    if url and url != title:
+        main = f"{main} — {url}"
+    if kind:
+        main = f"{main} [{kind}]"
+    return main
+
+
 def format_category_row(
     category: dict[str, Any],
     unread: int,
@@ -230,11 +257,11 @@ class FeedListScreen(Screen):
             label="1–9",
         ),
         Binding("search", ("/",), "Search across all entries"),
-        Binding("add_feed", ("a",), "Add a feed (M8)"),
-        Binding("add_category", ("A",), "Create a category (M8)"),
-        Binding("edit", ("e",), "Edit selected feed/category (M8)"),
-        Binding("delete", ("D",), "Delete selected feed/category (M8)"),
-        Binding("export", ("x",), "Export OPML (M8)"),
+        Binding("add_feed", ("a",), "Add a feed (URL discovery + category)"),
+        Binding("add_category", ("A",), "Create a new category"),
+        Binding("edit", ("e",), "Edit selected feed or rename selected category"),
+        Binding("delete", ("D",), "Delete selected feed or empty category"),
+        Binding("export", ("x",), "Export all feeds as OPML to a file"),
         Binding("reload", ("g",), "Reload feed list from server"),
     )
 
@@ -251,6 +278,7 @@ class FeedListScreen(Screen):
         self._server_ok = False
         self._initial_load = True
         self._search_history: list[str] = []
+        self._url_history: list[str] = []
 
     # -- lifecycle ------------------------------------------------------
     def on_enter(self) -> None:
@@ -387,6 +415,45 @@ class FeedListScreen(Screen):
         cache.store_categories(snapshot.categories)
         cache.store_feeds(snapshot.feeds)
         return snapshot
+
+    def _fetch_snapshot_checked(
+        self, client: Any, cache: Any
+    ) -> tuple[FeedListSnapshot | None, BaseException | None]:
+        """Fetch and cache a snapshot; return ``(snapshot, error)``.
+
+        Mutations run as background jobs.  Once the server mutation has
+        succeeded a failed reload must not be reported as a failed mutation
+        (and must not trigger a rollback of server state), so the reload
+        failure is returned to the main-thread callback separately.
+        """
+        try:
+            return self._fetch_snapshot(client, cache), None
+        except BaseException as exc:  # noqa: BLE001 - reported on the status line
+            return None, exc
+
+    def _apply_mutation_snapshot(
+        self,
+        snapshot: FeedListSnapshot | None,
+        fetch_error: BaseException | None,
+    ) -> None:
+        if snapshot is not None:
+            self._server_ok = True
+            self.apply_snapshot(snapshot)
+        else:
+            # The server mutation succeeded and the cache was already
+            # updated/forgotten; show what the cache now holds.
+            self.load_from_cache()
+
+    def _category_by_title(self, categories: list[dict[str, Any]], title: str) -> dict[str, Any] | None:
+        wanted = title.strip().casefold()
+        if not wanted:
+            return None
+        for category in categories:
+            if not isinstance(category, dict):
+                continue
+            if str(category.get("title") or "").strip().casefold() == wanted:
+                return category
+        return None
 
     def request_server_load(
         self,
@@ -673,6 +740,618 @@ class FeedListScreen(Screen):
             self._catchup_all,
         )
 
+    # -- feed management (M8) ------------------------------------------
+    def prompt_add_feed(self) -> None:
+        def submit(text: str) -> None:
+            url = text.strip()
+            if not url:
+                self.app.set_status("Feed URL required", error=True)
+                return
+            self._discover_feed(url)
+
+        self.app.open_prompt(
+            "Feed URL: ",
+            history=self._url_history,
+            on_submit=submit,
+        )
+
+    def _discover_feed(self, url: str) -> None:
+        client = self.app.client
+
+        def work() -> Any:
+            return client.discover(url)
+
+        def on_success(result: Any) -> None:
+            subscriptions = (
+                [item for item in result if isinstance(item, dict)]
+                if isinstance(result, list)
+                else []
+            )
+            if not subscriptions:
+                self.app.set_status(
+                    f"No subscriptions discovered for {url}", error=True
+                )
+                return
+            if len(subscriptions) == 1:
+                self._prompt_feed_category(url, subscriptions[0])
+                return
+            self.app.open_choose(
+                f"Select subscription for {url}",
+                subscriptions,
+                lambda subscription: self._prompt_feed_category(
+                    url, subscription
+                ),
+                label=format_subscription,
+            )
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"Discover failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            "feed_discover",
+            f"Discovering {url}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def _prompt_feed_category(
+        self, url: str, subscription: dict[str, Any]
+    ) -> None:
+        feed_url = str(subscription.get("url") or url).strip() or url
+        discovered_title = str(
+            subscription.get("title") or feed_url
+        ).strip()
+
+        def submit(text: str) -> None:
+            self._add_feed(feed_url, discovered_title, text.strip())
+
+        self.app.open_prompt(
+            "Category (empty = server default): ",
+            on_submit=submit,
+        )
+
+    def _add_feed(
+        self,
+        feed_url: str,
+        discovered_title: str,
+        category_text: str,
+    ) -> None:
+        client = self.app.client
+        cache = self.app.cache
+
+        def work() -> tuple[
+            FeedListSnapshot | None,
+            BaseException | None,
+            Any,
+        ]:
+            created_category_id: int | None = None
+            try:
+                category_id: int | None = None
+                if category_text:
+                    wanted = category_text.strip()
+                    categories = client.categories()
+                    existing = self._category_by_title(categories, wanted)
+                    if existing is not None:
+                        category_id = _as_int(existing.get("id"))
+                    else:
+                        created = client.create_category(wanted)
+                        created_category_id = _as_int(created.get("id"))
+                        category_id = created_category_id
+                        cache.store_category(created)
+                created_feed = client.create_feed(
+                    feed_url, category_id=category_id
+                )
+            except BaseException:
+                # Roll back an empty category we just created if creating
+                # the feed failed; never leave an orphan behind.
+                if created_category_id is not None:
+                    try:
+                        client.delete_category(created_category_id)
+                    except BaseException:  # noqa: BLE001 - best effort
+                        pass
+                    cache.forget_category(created_category_id)
+                raise
+            snapshot, fetch_error = self._fetch_snapshot_checked(
+                client, cache
+            )
+            return snapshot, fetch_error, created_feed
+
+        def on_success(
+            result: tuple[
+                FeedListSnapshot | None,
+                BaseException | None,
+                Any,
+            ],
+        ) -> None:
+            snapshot, fetch_error, created_feed = result
+            self._apply_mutation_snapshot(snapshot, fetch_error)
+            added_title = discovered_title
+            feed_id = (
+                created_feed.get("feed_id")
+                if isinstance(created_feed, dict)
+                else None
+            )
+            if feed_id is not None:
+                for feed in self.feeds:
+                    if _as_int(feed.get("id")) == _as_int(feed_id):
+                        added_title = str(
+                            feed.get("title") or discovered_title
+                        )
+                        break
+            message = f"feed added: {added_title}"
+            if fetch_error is not None:
+                self.app.set_status(
+                    f"{message} (reload failed: {_error_text(fetch_error)})",
+                    error=True,
+                )
+            else:
+                self.app.set_status(message)
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"Add feed failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            "feed_add",
+            f"Adding {discovered_title}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def prompt_add_category(self) -> None:
+        def submit(text: str) -> None:
+            title = text.strip()
+            if not title:
+                self.app.set_status("Category name cannot be empty", error=True)
+                return
+            self._create_category(title)
+
+        self.app.open_prompt("Category name: ", on_submit=submit)
+
+    def _create_category(self, title: str) -> None:
+        client = self.app.client
+        cache = self.app.cache
+
+        def work() -> tuple[
+            FeedListSnapshot | None, BaseException | None, Any
+        ]:
+            created = client.create_category(title)
+            if isinstance(created, dict) and created.get("id") is not None:
+                cache.store_category(created)
+            snapshot, fetch_error = self._fetch_snapshot_checked(
+                client, cache
+            )
+            return snapshot, fetch_error, created
+
+        def on_success(
+            result: tuple[
+                FeedListSnapshot | None, BaseException | None, Any
+            ],
+        ) -> None:
+            snapshot, fetch_error, _created = result
+            self._apply_mutation_snapshot(snapshot, fetch_error)
+            message = f"category created: {title}"
+            if fetch_error is not None:
+                self.app.set_status(
+                    f"{message} (reload failed: {_error_text(fetch_error)})",
+                    error=True,
+                )
+            else:
+                self.app.set_status(message)
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"Create category failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            "category_create",
+            f"Creating category {title}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def prompt_edit_selected(self) -> None:
+        row = self._selected_row()
+        if row is None:
+            self.app.set_status("Nothing selected", error=True)
+            return
+        if row.kind == "category":
+            self._prompt_rename_category(row.category)
+            return
+        if row.feed is None:
+            return
+        feed = dict(row.feed)
+        current_title = str(feed.get("title") or "")
+        category = feed.get("category")
+        if not isinstance(category, dict):
+            category = row.category
+        current_category = str(category.get("title") or "")
+        title = current_title
+
+        def submit_category(category_text: str) -> None:
+            self._update_feed(
+                feed,
+                current_title,
+                current_category,
+                title,
+                category_text,
+            )
+
+        def submit_title(title_text: str) -> None:
+            nonlocal title
+            title = title_text.strip()
+            if not title:
+                self.app.set_status("Feed title cannot be empty", error=True)
+                return
+            if title == current_title and not current_category:
+                # Nothing to confirm on the category prompt either.
+                self._update_feed(
+                    feed, current_title, current_category, title, ""
+                )
+                return
+            self.app.open_prompt(
+                "Category: ",
+                initial=current_category,
+                on_submit=submit_category,
+            )
+
+        self.app.open_prompt(
+            "Feed title: ",
+            initial=current_title,
+            on_submit=submit_title,
+        )
+
+    def _update_feed(
+        self,
+        feed: dict[str, Any],
+        current_title: str,
+        current_category: str,
+        new_title: str,
+        category_text: str,
+    ) -> None:
+        feed_id = _as_int(feed.get("id"))
+        title_changed = new_title != current_title
+        wanted_category = category_text.strip()
+        category_changed = bool(wanted_category) and (
+            wanted_category.casefold()
+            != current_category.strip().casefold()
+        )
+        if not title_changed and not category_changed:
+            self.app.set_status("No changes")
+            return
+        current_category_id = _feed_category_id(feed)
+        client = self.app.client
+        cache = self.app.cache
+
+        def work() -> tuple[
+            FeedListSnapshot | None, BaseException | None, Any
+        ]:
+            changes: dict[str, Any] = {}
+            if title_changed:
+                changes["title"] = new_title
+            created_category_id: int | None = None
+            try:
+                if category_changed:
+                    categories = client.categories()
+                    existing = self._category_by_title(
+                        categories, wanted_category
+                    )
+                    if existing is not None:
+                        category_id = _as_int(existing.get("id"))
+                    else:
+                        created = client.create_category(wanted_category)
+                        created_category_id = _as_int(created.get("id"))
+                        category_id = created_category_id
+                        cache.store_category(created)
+                    if (
+                        current_category_id is None
+                        or _as_int(current_category_id, -1) != category_id
+                    ):
+                        changes["category_id"] = category_id
+                if not changes:
+                    return None, None, _NO_CHANGES
+                updated = client.update_feed(feed_id, **changes)
+                if (
+                    isinstance(updated, dict)
+                    and updated.get("id") is not None
+                ):
+                    cache.store_feeds([updated])
+            except BaseException:
+                # If we created a category for this edit and the feed update
+                # failed, remove the freshly created empty category again.
+                if created_category_id is not None:
+                    try:
+                        client.delete_category(created_category_id)
+                    except BaseException:  # noqa: BLE001 - best effort
+                        pass
+                    cache.forget_category(created_category_id)
+                raise
+            snapshot, fetch_error = self._fetch_snapshot_checked(
+                client, cache
+            )
+            return snapshot, fetch_error, updated
+
+        def on_success(
+            result: tuple[
+                FeedListSnapshot | None, BaseException | None, Any
+            ],
+        ) -> None:
+            snapshot, fetch_error, updated = result
+            if updated is _NO_CHANGES:
+                self.app.set_status("No changes")
+                return
+            self._apply_mutation_snapshot(snapshot, fetch_error)
+            display_title = (
+                str(updated.get("title") or new_title)
+                if isinstance(updated, dict)
+                else new_title
+            )
+            message = f"feed updated: {display_title}"
+            if fetch_error is not None:
+                self.app.set_status(
+                    f"{message} (reload failed: {_error_text(fetch_error)})",
+                    error=True,
+                )
+            else:
+                self.app.set_status(message)
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"Update feed failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            "feed_update",
+            f"Updating {current_title}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def _prompt_rename_category(self, category: dict[str, Any]) -> None:
+        category_id = _as_int(category.get("id"))
+        current_title = str(category.get("title") or "")
+
+        def submit(text: str) -> None:
+            title = text.strip()
+            if not title:
+                self.app.set_status("Category name cannot be empty", error=True)
+                return
+            if title == current_title:
+                self.app.set_status("No changes")
+                return
+            self._rename_category(category_id, current_title, title)
+
+        self.app.open_prompt(
+            "Category name: ",
+            initial=current_title,
+            on_submit=submit,
+        )
+
+    def _rename_category(
+        self, category_id: int, current_title: str, new_title: str
+    ) -> None:
+        client = self.app.client
+        cache = self.app.cache
+
+        def work() -> tuple[
+            FeedListSnapshot | None, BaseException | None, Any
+        ]:
+            updated = client.update_category(category_id, title=new_title)
+            if isinstance(updated, dict) and updated.get("id") is not None:
+                cache.store_category(updated)
+            snapshot, fetch_error = self._fetch_snapshot_checked(
+                client, cache
+            )
+            return snapshot, fetch_error, updated
+
+        def on_success(
+            result: tuple[
+                FeedListSnapshot | None, BaseException | None, Any
+            ],
+        ) -> None:
+            snapshot, fetch_error, updated = result
+            self._apply_mutation_snapshot(snapshot, fetch_error)
+            display_title = (
+                str(updated.get("title") or new_title)
+                if isinstance(updated, dict)
+                else new_title
+            )
+            message = f"category renamed: {display_title}"
+            if fetch_error is not None:
+                self.app.set_status(
+                    f"{message} (reload failed: {_error_text(fetch_error)})",
+                    error=True,
+                )
+            else:
+                self.app.set_status(message)
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"Rename category failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            "category_rename",
+            f"Renaming category {current_title}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def request_delete_selected(self) -> None:
+        row = self._selected_row()
+        if row is None:
+            self.app.set_status("Nothing selected", error=True)
+            return
+        if row.kind == "feed" and row.feed is not None:
+            feed = dict(row.feed)
+            title = str(feed.get("title") or feed.get("id"))
+            self.app.request_confirm(
+                f"Delete feed {title!r}?",
+                lambda: self._delete_feed(feed),
+                respect_config=False,
+            )
+            return
+        category = dict(row.category)
+        title = str(category.get("title") or category.get("id"))
+        category_id = category.get("id")
+        feed_count = sum(
+            1
+            for feed in self.feeds
+            if _feed_category_id(feed) == category_id
+        )
+        if feed_count:
+            self.app.set_status(
+                f"Category {title!r} still has {feed_count} feed(s) "
+                "— move or delete them first",
+                error=True,
+            )
+            return
+        if category_id is None:
+            self.app.set_status(
+                "Cannot delete an uncategorized placeholder", error=True
+            )
+            return
+        self.app.request_confirm(
+            f"Delete category {title!r}?",
+            lambda: self._delete_category(category),
+            respect_config=False,
+        )
+
+    def _delete_feed(self, feed: dict[str, Any]) -> None:
+        feed_id = _as_int(feed.get("id"))
+        title = str(feed.get("title") or feed_id)
+        client = self.app.client
+        cache = self.app.cache
+
+        def work() -> tuple[
+            FeedListSnapshot | None, BaseException | None
+        ]:
+            client.delete_feed(feed_id)
+            cache.forget_feed(feed_id)
+            return self._fetch_snapshot_checked(client, cache)
+
+        def on_success(
+            result: tuple[
+                FeedListSnapshot | None, BaseException | None
+            ],
+        ) -> None:
+            snapshot, fetch_error = result
+            self._apply_mutation_snapshot(snapshot, fetch_error)
+            message = f"feed deleted: {title}"
+            if fetch_error is not None:
+                self.app.set_status(
+                    f"{message} (reload failed: {_error_text(fetch_error)})",
+                    error=True,
+                )
+            else:
+                self.app.set_status(message)
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"Delete feed failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            "feed_delete",
+            f"Deleting {title}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def _delete_category(self, category: dict[str, Any]) -> None:
+        category_id = _as_int(category.get("id"))
+        title = str(category.get("title") or category_id)
+        client = self.app.client
+        cache = self.app.cache
+
+        def work() -> tuple[
+            FeedListSnapshot | None, BaseException | None
+        ]:
+            client.delete_category(category_id)
+            cache.forget_category(category_id)
+            return self._fetch_snapshot_checked(client, cache)
+
+        def on_success(
+            result: tuple[
+                FeedListSnapshot | None, BaseException | None
+            ],
+        ) -> None:
+            snapshot, fetch_error = result
+            self._apply_mutation_snapshot(snapshot, fetch_error)
+            message = f"category deleted: {title}"
+            if fetch_error is not None:
+                self.app.set_status(
+                    f"{message} (reload failed: {_error_text(fetch_error)})",
+                    error=True,
+                )
+            else:
+                self.app.set_status(message)
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"Delete category failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            "category_delete",
+            f"Deleting category {title}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def prompt_export_opml(self) -> None:
+        def submit(text: str) -> None:
+            raw_path = text.strip()
+            if not raw_path:
+                self.app.set_status("Export cancelled")
+                return
+            self._export_opml(raw_path)
+
+        self.app.open_prompt(
+            "Export OPML to: ",
+            initial="~/miniread.opml",
+            on_submit=submit,
+        )
+
+    def _export_opml(self, raw_path: str) -> None:
+        path = Path(raw_path).expanduser()
+        client = self.app.client
+
+        def work() -> Path:
+            xml = client.export_opml()
+            parent = path.parent
+            if parent and not parent.exists():
+                parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(xml, encoding="utf-8")
+            return path
+
+        def on_success(written: Path) -> None:
+            self.app.set_status(f"OPML exported to {written}")
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"OPML export failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            "opml_export",
+            f"Exporting OPML to {path}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
     def resolve_feed(self, spec: str) -> dict[str, Any] | None:
         text = spec.strip()
         if not text:
@@ -809,15 +1488,15 @@ class FeedListScreen(Screen):
         elif action == "search":
             self.prompt_search()
         elif action == "add_feed":
-            self.app.set_status("Adding feeds arrives in M8")
+            self.prompt_add_feed()
         elif action == "add_category":
-            self.app.set_status("Creating categories arrives in M8")
+            self.prompt_add_category()
         elif action == "edit":
-            self.app.set_status("Editing feeds/categories arrives in M8")
+            self.prompt_edit_selected()
         elif action == "delete":
-            self.app.set_status("Deleting feeds/categories arrives in M8")
+            self.request_delete_selected()
         elif action == "export":
-            self.app.set_status("OPML export arrives in M8")
+            self.prompt_export_opml()
         else:
             return False
         return True
@@ -850,7 +1529,8 @@ class FeedListScreen(Screen):
 
 
 def _error_text(error: BaseException) -> str:
-    text = " ".join(str(error).split())
+    message = getattr(error, "error_message", None)
+    text = " ".join(str(message or error).split())
     if not text:
         text = type(error).__name__
     return text

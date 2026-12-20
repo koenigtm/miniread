@@ -35,6 +35,7 @@ __all__ = [
     "BackgroundJob",
     "BackgroundResult",
     "Binding",
+    "ChoiceState",
     "COMMAND_DESCRIPTIONS",
     "ConfirmState",
     "ErrorChoiceScreen",
@@ -107,6 +108,18 @@ class ConfirmState:
     message: str
     on_confirm: Callable[[], None]
     on_cancel: Callable[[], None] | None = None
+
+
+@dataclass
+class ChoiceState:
+    """A modal j/k list picker (used by subscription discovery)."""
+
+    title: str
+    labels: tuple[str, ...]
+    values: tuple[Any, ...]
+    on_select: Callable[[Any], None]
+    on_cancel: Callable[[], None] | None = None
+    cursor: int = 0
 
 
 class Screen:
@@ -283,6 +296,8 @@ class App:
         self.status_error = False
         self.prompt: InputPrompt | None = None
         self.confirm_state: ConfirmState | None = None
+        self.choose_state: ChoiceState | None = None
+        self._choice_list = ScrollableList([])
         self.spinner_index = 0
         self.jobs: dict[str, BackgroundJob] = {}
         self._results: queue.Queue[BackgroundResult] = queue.Queue()
@@ -406,6 +421,11 @@ class App:
             return self.prompt.display_text(), self.color(ColorPair.STATUS)
         if self.confirm_state is not None:
             return self.confirm_state.message, self.color(ColorPair.STATUS)
+        if self.choose_state is not None:
+            return (
+                "j/k move — ENTER select — ESC cancel",
+                self.color(ColorPair.STATUS),
+            )
         if self.jobs:
             labels = " | ".join(job.label for job in self.jobs.values())
             spinner = SPINNER_FRAMES[self.spinner_index % len(SPINNER_FRAMES)]
@@ -472,6 +492,7 @@ class App:
         self.running = False
         self.prompt = None
         self.confirm_state = None
+        self.choose_state = None
         for screen in reversed(self.screens):
             screen.on_leave()
         self.screens.clear()
@@ -708,6 +729,39 @@ class App:
         self._dirty = True
         return prompt
 
+    def open_choose(
+        self,
+        title: str,
+        options: Sequence[Any],
+        on_select: Callable[[Any], None],
+        *,
+        on_cancel: Callable[[], None] | None = None,
+        label: Callable[[Any], str] | None = None,
+    ) -> ChoiceState:
+        """Open a modal j/k list picker; *on_select* gets the chosen value.
+
+        The picker captures keys until ENTER selects, ESC/q cancels or Q
+        quits, mirroring the prompt/confirmation modal states.  *label*
+        formats each option for display (``str`` by default).
+        """
+        values = tuple(options)
+        if label is None:
+            labels = tuple(str(value) for value in values)
+        else:
+            labels = tuple(str(label(value)) for value in values)
+        state = ChoiceState(
+            title=_one_line(title),
+            labels=labels,
+            values=values,
+            on_select=on_select,
+            on_cancel=on_cancel,
+        )
+        self.choose_state = state
+        self._dirty = True
+        return state
+
+    app_choose = open_choose
+
     def open_command_prompt(self) -> InputPrompt:
         names = list(COMMAND_DESCRIPTIONS)
 
@@ -760,6 +814,52 @@ class App:
             else:
                 self.set_status("Cancelled")
             return
+
+    def _handle_choose_key(self, key: Key) -> None:
+        state = self.choose_state
+        if state is None:
+            return
+        name = key.name
+        count = len(state.values)
+        if name in ("j", "DOWN"):
+            if count:
+                state.cursor = min(count - 1, state.cursor + 1)
+        elif name in ("k", "UP"):
+            if count:
+                state.cursor = max(0, state.cursor - 1)
+        elif name in ("PGDN", "SPACE"):
+            if count:
+                state.cursor = min(count - 1, state.cursor + 10)
+        elif name == "PGUP":
+            if count:
+                state.cursor = max(0, state.cursor - 10)
+        elif name in ("g", "HOME"):
+            state.cursor = 0
+        elif name in ("G", "END"):
+            if count:
+                state.cursor = count - 1
+        elif name == "ENTER":
+            if count == 0:
+                return
+            value = state.values[state.cursor]
+            self.choose_state = None
+            self._dirty = True
+            state.on_select(value)
+            return
+        elif name in ("ESC", "q"):
+            self.choose_state = None
+            self._dirty = True
+            if state.on_cancel is not None:
+                state.on_cancel()
+            else:
+                self.set_status("Cancelled")
+            return
+        elif name == "Q":
+            self.choose_state = None
+            self._dirty = True
+            self.quit()
+            return
+        self._dirty = True
 
     def _handle_prompt_key(self, key: Key) -> None:
         prompt = self.prompt
@@ -875,6 +975,9 @@ class App:
         if self.confirm_state is not None:
             self._handle_confirm_key(key)
             return True
+        if self.choose_state is not None:
+            self._handle_choose_key(key)
+            return True
         global_map = self._keymap("global", GLOBAL_BINDINGS)
         action = global_map.get(key.name)
         if action is not None:
@@ -914,13 +1017,28 @@ class App:
         self._dirty = True
 
     # -- rendering / main loop -----------------------------------------
+    def _render_choose(self, frame: Any) -> None:
+        state = self.choose_state
+        if state is None:
+            return
+        frame.draw_header(state.title)
+        rows = [
+            ListRow(f"{'>' if index == state.cursor else ' '} {label}")
+            for index, label in enumerate(state.labels)
+        ]
+        self._choice_list.set_items(rows, cursor=state.cursor)
+        frame.render_list(self._choice_list)
+
     def render(self) -> None:
         frame = self.frame
         if frame is None:
             return
-        screen = self.current
-        if screen is not None:
-            screen.render(frame)
+        if self.choose_state is not None:
+            self._render_choose(frame)
+        else:
+            screen = self.current
+            if screen is not None:
+                screen.render(frame)
         text, attr = self.status_line()
         frame.draw_status(text, attr=attr)
         frame.refresh()

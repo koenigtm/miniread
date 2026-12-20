@@ -43,6 +43,8 @@ __all__ = [
     "RebuildStats",
     "UnreadCounts",
     "cache_clear",
+    "cache_forget_category",
+    "cache_forget_feed",
     "cache_unread_counts",
     "default_cache_path",
     "rebuild_cache",
@@ -543,6 +545,31 @@ class Cache:
             category["total_unread"] = row["total_unread"]
         return category
 
+    def forget_category(self, category_id: int) -> bool:
+        """Remove a deleted category from the cache.
+
+        Cached feeds are never removed implicitly (the server would cascade
+        them, but miniread refuses to delete non-empty categories).  Any
+        dangling references in a stale cache are detached instead.  Returns
+        whether the category row existed.
+        """
+        category_id = int(category_id)
+        with self._transaction() as conn:
+            conn.execute(
+                "UPDATE feeds SET category_id = NULL WHERE category_id = ?",
+                (category_id,),
+            )
+            conn.execute(
+                "UPDATE entries SET category_id = NULL WHERE category_id = ?",
+                (category_id,),
+            )
+            cursor = conn.execute(
+                "DELETE FROM categories WHERE id = ?", (category_id,)
+            )
+            return cursor.rowcount > 0
+
+    cache_forget_category = forget_category
+
     # -- Feeds ---------------------------------------------------------
 
     def store_feeds(self, feeds: Iterable[Mapping[str, Any]]) -> int:
@@ -634,6 +661,26 @@ class Cache:
                 return None
             categories = self._categories_map(conn)
             return self._row_to_feed(row, categories)
+
+    def forget_feed(self, feed_id: int) -> bool:
+        """Remove a deleted feed, its cached entries and pending writes.
+
+        Returns whether the feed row existed.  Pending writes for entries
+        of the deleted feed are dropped too, since the server entries are
+        gone and replaying them would only produce errors.
+        """
+        feed_id = int(feed_id)
+        with self._transaction() as conn:
+            conn.execute(
+                "DELETE FROM pending_writes WHERE entry_id IN "
+                "(SELECT id FROM entries WHERE feed_id = ?)",
+                (feed_id,),
+            )
+            conn.execute("DELETE FROM entries WHERE feed_id = ?", (feed_id,))
+            cursor = conn.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
+            return cursor.rowcount > 0
+
+    cache_forget_feed = forget_feed
 
     @staticmethod
     def _categories_map(conn: sqlite3.Connection) -> dict[int, dict[str, Any]]:
@@ -1326,6 +1373,16 @@ def cache_clear(cache: Cache) -> None:
 def cache_unread_counts(cache: Cache) -> UnreadCounts:
     """Compute unread counters from *cache*."""
     return cache.unread_counts()
+
+
+def cache_forget_feed(cache: Cache, feed_id: int) -> bool:
+    """Remove a deleted feed (and its entries/pending writes) from *cache*."""
+    return cache.forget_feed(feed_id)
+
+
+def cache_forget_category(cache: Cache, category_id: int) -> bool:
+    """Remove a deleted category from *cache* without deleting feeds."""
+    return cache.forget_category(category_id)
 
 
 def rebuild_cache(

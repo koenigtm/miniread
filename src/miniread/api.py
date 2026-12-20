@@ -37,6 +37,7 @@ __all__ = [
     "FeedCreationResponse",
     "HttpError",
     "NetworkError",
+    "Subscription",
     "TimeoutError",
     "User",
     "build_entry_query",
@@ -136,6 +137,12 @@ class FeedCounters(TypedDict, total=False):
 
 class FeedCreationResponse(TypedDict):
     feed_id: int
+
+
+class Subscription(TypedDict, total=False):
+    title: str
+    url: str
+    type: str
 
 
 # Entry list filters accepted by GET /v1/entries and its feed/category
@@ -351,6 +358,14 @@ class Client:
         )
 
     # -- Feeds ----------------------------------------------------------
+
+    def discover(self, url: str) -> list[Subscription]:
+        """POST /v1/discover — find feed subscriptions for a URL/site."""
+        return self.http.post_json("/v1/discover", {"url": url})
+
+    def discover_subscriptions(self, url: str) -> list[Subscription]:
+        """Alias for :meth:`discover` (Miniflux ``POST /v1/discover``)."""
+        return self.discover(url)
 
     def feeds(self) -> list[Feed]:
         """GET /v1/feeds."""

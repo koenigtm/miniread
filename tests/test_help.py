@@ -99,13 +99,14 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
             "Jump to next feed with unread entries",
             "Reload feed list from server",
             "Search across all entries",
-            "Add a feed (M8)",
-            "Create a category (M8)",
-            "Edit selected feed/category (M8)",
-            "Delete selected feed/category (M8)",
-            "Export OPML (M8)",
+            "Add a feed (URL discovery + category)",
+            "Create a new category",
+            "Edit selected feed or rename selected category",
+            "Delete selected feed or empty category",
+            "Export all feeds as OPML to a file",
         ):
             assert fragment in joined
+        assert "(M8)" not in joined
         for key_label in ("1–9", "R", "r", "c", "C", "/", "a", "A", "e", "D", "x", "g"):
             assert key_label in joined
 

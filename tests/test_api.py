@@ -349,6 +349,57 @@ def test_feeds_crud_counters_refresh_and_scoped_entries() -> None:
     )
 
 
+def test_discover_posts_url_and_returns_subscriptions() -> None:
+    payload = [
+        {
+            "title": "Example Feed",
+            "url": "https://example.com/feed.xml",
+            "type": "rss",
+        },
+        {
+            "title": "Comments",
+            "url": "https://example.com/comments.xml",
+            "type": "atom",
+        },
+    ]
+    client, transport = make_client(
+        {
+            ("POST", "/miniflux/v1/discover"): Response(
+                status=200,
+                headers={"Content-Type": "application/json"},
+                body=json.dumps(payload).encode("utf-8"),
+            )
+        }
+    )
+
+    subscriptions = client.discover("https://example.com/")
+
+    assert subscriptions == payload
+    call = transport.only_call()
+    assert call["method"] == "POST"
+    assert call["path"] == "/miniflux/v1/discover"
+    assert json.loads(call["body"]) == {"url": "https://example.com/"}
+    assert call["headers"]["X-Auth-Token"] == "unit-test-token"
+
+
+def test_discover_not_found_raises_api_error_with_server_message() -> None:
+    client, _ = make_client(
+        {
+            ("POST", "/miniflux/v1/discover"): Response(
+                status=404,
+                headers={"Content-Type": "application/json"},
+                body=b'{"error_message":"no subscription found"}',
+            )
+        }
+    )
+
+    with pytest.raises(ApiError) as excinfo:
+        client.discover_subscriptions("https://example.com/none")
+
+    assert excinfo.value.status == 404
+    assert excinfo.value.error_message == "no subscription found"
+
+
 def test_entries_query_encoding_and_mutations() -> None:
     client, transport = make_client(
         {

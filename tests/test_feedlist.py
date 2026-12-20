@@ -21,6 +21,7 @@ from miniread.ui.feedlist import (
     format_age,
     format_category_row,
     format_feed_row,
+    format_subscription,
     make_cache_snapshot,
     make_server_snapshot,
 )
@@ -109,6 +110,41 @@ class FakeClient:
         self.refresh_all_release: threading.Event | None = None
         self.me_data = {"id": 42, "username": "tester"}
         self.entries: dict[int, dict[str, Any]] = {}
+        self.discover_results: list[dict[str, Any]] = [
+            {
+                "title": "New Feed",
+                "url": "https://example.com/new.xml",
+                "type": "rss",
+            }
+        ]
+        self.opml_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<opml version="2.0"><head><title>Miniflux</title></head>'
+            '<body><outline text="All"/></body></opml>\n'
+        )
+        self.next_feed_id = 14
+        self.next_category_id = 3
+        self.fail_discover = False
+        self.fail_create_feed = False
+        self.fail_update_feed = False
+        self.fail_delete_feed = False
+        self.fail_create_category = False
+        self.fail_update_category = False
+        self.fail_delete_category = False
+        self.fail_export = False
+        self.created_feed_title = "New Feed"
+
+    def _category_by_id(self, category_id: Any) -> dict[str, Any] | None:
+        for category in self.categories_data:
+            if int(category.get("id", 0)) == int(category_id):
+                return category
+        return None
+
+    def _feed_by_id(self, feed_id: Any) -> dict[str, Any] | None:
+        for feed in self.feeds_data:
+            if int(feed.get("id", 0)) == int(feed_id):
+                return feed
+        return None
 
     def categories(self) -> list[dict[str, Any]]:
         self.calls.append(("categories", None))
@@ -160,6 +196,124 @@ class FakeClient:
         self.calls.append(("mark_user_as_read", user_id))
         for key in list(self.unreads):
             self.unreads[key] = 0
+
+    def discover(self, url: str) -> list[dict[str, Any]]:
+        self.calls.append(("discover", url))
+        if self.fail_discover:
+            raise NetworkError("discovery failed")
+        return [dict(item) for item in self.discover_results]
+
+    def create_feed(
+        self,
+        feed_url: str,
+        *,
+        category_id: int | None = None,
+        **options: Any,
+    ) -> dict[str, Any]:
+        self.calls.append(("create_feed", (feed_url, category_id, options)))
+        if self.fail_create_feed:
+            raise NetworkError("feed rejected")
+        if category_id is None:
+            category = dict(self.categories_data[0])
+        else:
+            found = self._category_by_id(category_id)
+            if found is None:
+                raise NetworkError("category not found")
+            category = dict(found)
+        feed_id = self.next_feed_id
+        self.next_feed_id += 1
+        feed = {
+            "id": feed_id,
+            "title": self.created_feed_title,
+            "feed_url": feed_url,
+            "site_url": feed_url,
+            "category": category,
+            "checked_at": "2026-12-19T12:00:00Z",
+            "parsing_error_count": 0,
+            "parsing_error_message": "",
+        }
+        self.feeds_data.append(feed)
+        self.unreads[str(feed_id)] = 0
+        return {"feed_id": feed_id}
+
+    def update_feed(self, feed_id: int, **changes: Any) -> dict[str, Any]:
+        self.calls.append(("update_feed", (feed_id, dict(changes))))
+        if self.fail_update_feed:
+            raise NetworkError("update rejected")
+        feed = self._feed_by_id(feed_id)
+        if feed is None:
+            raise NetworkError("feed not found")
+        if "title" in changes:
+            feed["title"] = changes["title"]
+        if "category_id" in changes:
+            category = self._category_by_id(changes["category_id"])
+            if category is None:
+                raise NetworkError("category not found")
+            feed["category"] = dict(category)
+        return dict(feed)
+
+    def delete_feed(self, feed_id: int) -> None:
+        self.calls.append(("delete_feed", feed_id))
+        if self.fail_delete_feed:
+            raise NetworkError("delete rejected")
+        feed = self._feed_by_id(feed_id)
+        if feed is None:
+            raise NetworkError("feed not found")
+        self.feeds_data.remove(feed)
+        self.unreads.pop(str(feed_id), None)
+
+    def create_category(
+        self, title: str, *, hide_globally: bool = False
+    ) -> dict[str, Any]:
+        self.calls.append(("create_category", title))
+        if self.fail_create_category:
+            raise NetworkError("category rejected")
+        category = {
+            "id": self.next_category_id,
+            "title": title,
+            "hide_globally": hide_globally,
+        }
+        self.next_category_id += 1
+        self.categories_data.append(category)
+        return dict(category)
+
+    def update_category(
+        self,
+        category_id: int,
+        *,
+        title: str | None = None,
+        hide_globally: bool | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append(("update_category", (category_id, title, hide_globally)))
+        if self.fail_update_category:
+            raise NetworkError("rename rejected")
+        category = self._category_by_id(category_id)
+        if category is None:
+            raise NetworkError("category not found")
+        if title is not None:
+            category["title"] = title
+            for feed in self.feeds_data:
+                nested = feed.get("category")
+                if isinstance(nested, dict) and int(nested.get("id", 0)) == int(category_id):
+                    nested["title"] = title
+        if hide_globally is not None:
+            category["hide_globally"] = hide_globally
+        return dict(category)
+
+    def delete_category(self, category_id: int) -> None:
+        self.calls.append(("delete_category", category_id))
+        if self.fail_delete_category:
+            raise NetworkError("category delete rejected")
+        category = self._category_by_id(category_id)
+        if category is None:
+            raise NetworkError("category not found")
+        self.categories_data.remove(category)
+
+    def export_opml(self) -> str:
+        self.calls.append(("export_opml", None))
+        if self.fail_export:
+            raise NetworkError("export failed")
+        return self.opml_xml
 
 
 def make_app(client: FakeClient | None = None, config: Config | None = None) -> tuple[App, Cache]:
@@ -511,27 +665,657 @@ def test_catchup_confirm_catchup_false_skips_prompt() -> None:
         cache.close()
 
 
-def test_placeholders_report_status() -> None:
+def type_text(application: App, text: str) -> None:
+    for char in text:
+        if char == " ":
+            application.handle_key(Key("SPACE", " "))
+        else:
+            application.handle_key(Key(char, char))
+
+
+def make_loaded(
+    client: FakeClient | None = None,
+    config: Config | None = None,
+) -> tuple[App, Cache, FeedListScreen]:
+    application, cache = make_app(client, config)
+    screen = FeedListScreen(application)
+    application.push_screen(screen)
+    assert application.wait_for_background(2.0)
+    return application, cache, screen
+
+
+def test_add_feed_single_subscription_default_category_and_cache_sync() -> None:
     client = FakeClient()
-    application, cache = make_app(client)
+    application, cache, screen = make_loaded(client)
     try:
-        screen = FeedListScreen(application)
-        application.push_screen(screen)
-        application.wait_for_background(2.0)
-        application.handle_key(Key("/", "/"))
+        application.handle_key(Key("a", "a"))
         assert application.prompt is not None
-        assert application.prompt.label == "/"
+        assert application.prompt.label == "Feed URL: "
+        assert application.status_line()[0] == "Feed URL: "
+
+        url = "https://example.com/site"
+        type_text(application, url)
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+
+        # A single discovered subscription proceeds straight to the
+        # optional category prompt.
+        assert application.prompt is not None
+        assert application.prompt.label == "Category (empty = server default): "
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+
+        assert application.status_message == "feed added: New Feed"
+        assert ("discover", url) in client.calls
+        assert (
+            "create_feed",
+            ("https://example.com/new.xml", None, {}),
+        ) in client.calls
+        assert len(screen.feeds) == 4
+        assert any(feed["title"] == "New Feed" for feed in screen.feeds)
+        assert any(feed["title"] == "New Feed" for feed in cache.feeds())
+        assert cache.feed(14) is not None
+        assert cache.feed(14)["category"]["title"] == "All"
+        assert [category["title"] for category in cache.categories()] == [
+            "All",
+            "Tech",
+        ]
+        assert screen.header_text().startswith("miniread — 4 feeds")
+    finally:
+        cache.close()
+
+
+def test_feed_discovery_runs_in_background_and_ui_stays_responsive() -> None:
+    client = FakeClient()
+    started = threading.Event()
+    release = threading.Event()
+
+    def discover(url: str) -> list[dict[str, Any]]:
+        client.calls.append(("discover", url))
+        started.set()
+        release.wait(2.0)
+        return [dict(client.discover_results[0])]
+
+    client.discover = discover  # type: ignore[method-assign]
+    application, cache, _screen = make_loaded(client)
+    try:
+        application.handle_key(Key("a", "a"))
+        type_text(application, "https://example.com/slow")
+        application.handle_key(Key("ENTER"))
+        assert "feed_discover" in application.jobs
+        assert started.wait(2.0)
+        assert application.status_line()[0].endswith(
+            "Discovering https://example.com/slow…"
+        )
+        # Help still opens while discovery is blocked in the worker thread.
+        application.handle_key(Key("?", "?"))
+        assert application.current is not None
+        assert application.current.name == "help"
+        application.handle_key(Key("q", "q"))
+        release.set()
+        assert application.wait_for_background(2.0)
+        assert application.prompt is not None
+        assert application.prompt.label == "Category (empty = server default): "
+    finally:
+        release.set()
+        cache.close()
+
+
+def test_add_feed_multiple_subscriptions_uses_app_choose_picker() -> None:
+    client = FakeClient()
+    client.discover_results = [
+        {
+            "title": "Feed One",
+            "url": "https://example.com/one.xml",
+            "type": "rss",
+        },
+        {
+            "title": "Feed Two",
+            "url": "https://example.com/two.xml",
+            "type": "atom",
+        },
+    ]
+    application, cache, screen = make_loaded(client)
+    try:
+        assert (
+            format_subscription(client.discover_results[0])
+            == "Feed One — https://example.com/one.xml [rss]"
+        )
+        application.handle_key(Key("a", "a"))
+        type_text(application, "https://example.com/")
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert application.choose_state is not None
+        assert application.prompt is None
+
+        frame = FakeFrame()
+        application.frame = frame
+        application.render()
+        assert frame.header == "Select subscription for https://example.com/"
+        assert [row.text for row in frame.listed.items] == [
+            "> " + format_subscription(client.discover_results[0]),
+            "  " + format_subscription(client.discover_results[1]),
+        ]
+        application.handle_key(Key("j", "j"))
+        application.render()
+        assert frame.listed.items[1].text.startswith("> ")
+        application.handle_key(Key("ENTER"))
+        assert application.choose_state is None
+        assert application.prompt is not None
+        assert application.prompt.label == "Category (empty = server default): "
+
+        type_text(application, "Tech")
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert application.status_message == "feed added: New Feed"
+        assert (
+            "create_feed",
+            ("https://example.com/two.xml", 2, {}),
+        ) in client.calls
+        assert not any(name == "create_category" for name, _args in client.calls)
+        assert cache.feed(14)["category"]["id"] == 2
+        assert any(feed["id"] == 14 for feed in screen.feeds)
+    finally:
+        cache.close()
+
+
+def test_add_feed_validation_discovery_errors_and_no_results() -> None:
+    client = FakeClient()
+    application, cache, _screen = make_loaded(client)
+    try:
+        application.handle_key(Key("a", "a"))
+        application.handle_key(Key("ENTER"))  # blank URL
+        assert application.status_error is True
+        assert "Feed URL required" in application.status_line()[0]
+        assert not any(name == "discover" for name, _args in client.calls)
+
+        client.fail_discover = True
+        application.handle_key(Key("a", "a"))
+        type_text(application, "https://example.com/bad")
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert application.status_error is True
+        assert "Discover failed" in application.status_line()[0]
+        assert "discovery failed" in application.status_line()[0]
+
+        client.fail_discover = False
+        client.discover_results = []
+        application.handle_key(Key("a", "a"))
+        type_text(application, "https://example.com/none")
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert application.status_error is True
+        assert "No subscriptions discovered" in application.status_line()[0]
+        assert application.choose_state is None
+    finally:
+        cache.close()
+
+
+def test_add_feed_creates_missing_category_and_rolls_back_on_failure() -> None:
+    client = FakeClient()
+    application, cache, screen = make_loaded(client)
+    try:
+        application.handle_key(Key("a", "a"))
+        type_text(application, "https://example.com/new.xml")
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        type_text(application, "Fresh")
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+
+        assert ("create_category", "Fresh") in client.calls
+        assert (
+            "create_feed",
+            ("https://example.com/new.xml", 3, {}),
+        ) in client.calls
+        assert application.status_message == "feed added: New Feed"
+        fresh = next(c for c in cache.categories() if c["title"] == "Fresh")
+        assert fresh["id"] == 3
+        assert cache.feed(14)["category"]["id"] == 3
+        assert any(row.title == "Fresh" for row in screen.rows)
+    finally:
+        cache.close()
+
+    failing = FakeClient()
+    failing.fail_create_feed = True
+    application2, cache2, screen2 = make_loaded(failing)
+    try:
+        application2.handle_key(Key("a", "a"))
+        type_text(application2, "https://example.com/new.xml")
+        application2.handle_key(Key("ENTER"))
+        assert application2.wait_for_background(2.0)
+        type_text(application2, "Rollback Me")
+        application2.handle_key(Key("ENTER"))
+        assert application2.wait_for_background(2.0)
+
+        assert application2.status_error is True
+        assert "Add feed failed" in application2.status_line()[0]
+        assert "feed rejected" in application2.status_line()[0]
+        assert ("create_category", "Rollback Me") in failing.calls
+        assert ("delete_category", 3) in failing.calls
+        assert all(c["title"] != "Rollback Me" for c in cache2.categories())
+        assert len(cache2.feeds()) == 3
+        assert len(screen2.feeds) == 3
+        assert all(row.title != "Rollback Me" for row in screen2.rows)
+    finally:
+        cache2.close()
+
+
+def test_edit_feed_prompts_are_prefilled_and_cancel_or_noop() -> None:
+    client = FakeClient()
+    application, cache, screen = make_loaded(client)
+    try:
+        application.handle_key(Key("DOWN"))  # Alpha Feed
+        application.handle_key(Key("e", "e"))
+        assert application.prompt is not None
+        assert application.prompt.label == "Feed title: "
+        assert application.status_line()[0] == "Feed title: Alpha Feed"
+
+        # Editing in place keeps the pre-filled text when appending.
+        type_text(application, " Updated")
+        assert application.status_line()[0] == "Feed title: Alpha Feed Updated"
         application.handle_key(Key("ESC"))
         assert application.prompt is None
-        for key, fragment in (
-            ("a", "M8"),
-            ("A", "M8"),
-            ("e", "M8"),
-            ("D", "M8"),
-            ("x", "M8"),
-        ):
-            application.handle_key(Key(key, key))
-            assert fragment in application.status_line()[0]
+        assert not any(name.startswith("update") for name, _args in client.calls)
+
+        # Cancelling at the pre-filled category prompt also aborts.
+        application.handle_key(Key("e", "e"))
+        application.handle_key(Key("ENTER"))
+        assert application.prompt is not None
+        assert application.prompt.label == "Category: "
+        assert application.status_line()[0] == "Category: All"
+        application.handle_key(Key("ESC"))
+        assert application.prompt is None
+        assert not any(name.startswith("update") for name, _args in client.calls)
+
+        # Submitting both prompts unchanged avoids a pointless PUT.
+        application.handle_key(Key("e", "e"))
+        application.handle_key(Key("ENTER"))
+        application.handle_key(Key("ENTER"))
+        assert application.status_line()[0] == "No changes"
+        assert not any(name.startswith("update") for name, _args in client.calls)
+
+        # Empty titles are rejected on the status line.
+        application.handle_key(Key("e", "e"))
+        application.handle_key(Key("C-u"))
+        application.handle_key(Key("ENTER"))
+        assert application.status_error is True
+        assert "Feed title cannot be empty" in application.status_line()[0]
+        assert application.prompt is None
+        assert screen.rows[screen.list.cursor].title == "Alpha Feed"
+    finally:
+        cache.close()
+
+
+def test_edit_feed_renames_moves_category_and_syncs_cache() -> None:
+    client = FakeClient()
+    application, cache, screen = make_loaded(client)
+    try:
+        application.handle_key(Key("DOWN"))  # Alpha Feed
+        application.handle_key(Key("e", "e"))
+        type_text(application, " Renamed")
+        application.handle_key(Key("ENTER"))
+        assert application.prompt is not None
+        assert application.prompt.label == "Category: "
+        assert application.status_line()[0] == "Category: All"
+        # Replace the pre-filled category with an existing one.
+        application.handle_key(Key("C-u"))
+        type_text(application, "Tech")
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+
+        assert (
+            "update_feed",
+            (11, {"title": "Alpha Feed Renamed", "category_id": 2}),
+        ) in client.calls
+        assert application.status_message == "feed updated: Alpha Feed Renamed"
+        cached = cache.feed(11)
+        assert cached is not None
+        assert cached["title"] == "Alpha Feed Renamed"
+        assert cached["category"]["id"] == 2
+        assert cached["category"]["title"] == "Tech"
+        row = screen.rows[screen.list.cursor]
+        assert row.kind == "feed" and row.title == "Alpha Feed Renamed"
+        assert row.category["id"] == 2
+        assert any(
+            feed["title"] == "Alpha Feed Renamed"
+            and feed["category"]["id"] == 2
+            for feed in screen.feeds
+        )
+    finally:
+        cache.close()
+
+
+def test_edit_feed_creates_new_category_and_rolls_back_on_update_failure() -> None:
+    client = FakeClient()
+    client.fail_update_feed = True
+    application, cache, _screen = make_loaded(client)
+    try:
+        application.handle_key(Key("DOWN"))
+        application.handle_key(Key("e", "e"))
+        type_text(application, " Changed")
+        application.handle_key(Key("ENTER"))
+        application.handle_key(Key("C-u"))
+        type_text(application, "Brand New")
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+
+        assert application.status_error is True
+        assert "Update feed failed" in application.status_line()[0]
+        assert "update rejected" in application.status_line()[0]
+        assert ("create_category", "Brand New") in client.calls
+        assert ("delete_category", 3) in client.calls
+        assert all(c["title"] != "Brand New" for c in cache.categories())
+        assert cache.feed(11)["title"] == "Alpha Feed"
+    finally:
+        cache.close()
+
+
+def test_edit_feed_validation_and_update_error() -> None:
+    client = FakeClient()
+    application, cache, _screen = make_loaded(client)
+    try:
+        application.handle_key(Key("DOWN"))
+        client.fail_update_feed = True
+        application.handle_key(Key("e", "e"))
+        type_text(application, " X")
+        application.handle_key(Key("ENTER"))
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert application.status_error is True
+        assert "Update feed failed" in application.status_line()[0]
+        assert cache.feed(11)["title"] == "Alpha Feed"
+    finally:
+        cache.close()
+
+
+def test_rename_category_via_e_prefilled_validation_and_error() -> None:
+    client = FakeClient()
+    application, cache, screen = make_loaded(client)
+    try:
+        application.handle_key(Key("2", "2"))  # Tech category row
+        assert screen.rows[screen.list.cursor].title == "Tech"
+        application.handle_key(Key("e", "e"))
+        assert application.prompt is not None
+        assert application.prompt.label == "Category name: "
+        assert application.status_line()[0] == "Category name: Tech"
+        application.handle_key(Key("ESC"))
+        assert application.prompt is None
+        assert not any(name == "update_category" for name, _args in client.calls)
+
+        application.handle_key(Key("e", "e"))
+        application.handle_key(Key("ENTER"))
+        assert application.status_line()[0] == "No changes"
+
+        application.handle_key(Key("e", "e"))
+        application.handle_key(Key("C-u"))
+        application.handle_key(Key("ENTER"))
+        assert application.status_error is True
+        assert "Category name cannot be empty" in application.status_line()[0]
+
+        application.handle_key(Key("e", "e"))
+        type_text(application, " Renamed")
+        assert application.status_line()[0] == "Category name: Tech Renamed"
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert (
+            "update_category",
+            (2, "Tech Renamed", None),
+        ) in client.calls
+        assert application.status_message == "category renamed: Tech Renamed"
+        assert cache.categories()[1]["title"] == "Tech Renamed"
+        assert cache.feeds()[2]["category"]["title"] == "Tech Renamed"
+        assert screen.rows[3].title == "Tech Renamed"
+    finally:
+        cache.close()
+
+    failing = FakeClient()
+    failing.fail_update_category = True
+    application2, cache2, _screen2 = make_loaded(failing)
+    try:
+        application2.handle_key(Key("2", "2"))
+        application2.handle_key(Key("e", "e"))
+        type_text(application2, " Renamed")
+        application2.handle_key(Key("ENTER"))
+        assert application2.wait_for_background(2.0)
+        assert application2.status_error is True
+        assert "Rename category failed" in application2.status_line()[0]
+        assert cache2.categories()[1]["title"] == "Tech"
+    finally:
+        cache2.close()
+
+
+def test_delete_feed_confirmation_cache_forget_and_failure_keeps_cache() -> None:
+    client = FakeClient()
+    config = Config(behaviour=BehaviourConfig(confirm_catchup=False))
+    application, cache, screen = make_loaded(client, config)
+    try:
+        cache.store_entry(
+            {
+                "id": 1101,
+                "feed_id": 11,
+                "category_id": 1,
+                "status": "unread",
+                "title": "Entry for deletion",
+            }
+        )
+        cache.pending_add(1101, "status", "read")
+
+        application.handle_key(Key("DOWN"))  # Alpha Feed
+        application.handle_key(Key("D", "D"))
+        # Deletion always asks for confirmation, regardless of
+        # confirm_catchup=false.
+        assert application.confirm_state is not None
+        assert "Delete feed 'Alpha Feed'?" in application.status_line()[0]
+        assert application.status_line()[0].endswith("[y/N]")
+        application.handle_key(Key("n", "n"))
+        assert application.confirm_state is None
+        assert application.status_message == "Cancelled"
+        assert not any(name == "delete_feed" for name, _args in client.calls)
+
+        application.handle_key(Key("D", "D"))
+        application.handle_key(Key("y", "y"))
+        assert application.wait_for_background(2.0)
+        assert ("delete_feed", 11) in client.calls
+        assert application.status_message == "feed deleted: Alpha Feed"
+        assert all(feed["id"] != 11 for feed in screen.feeds)
+        assert cache.feed(11) is None
+        assert cache.entries(feed_id=11) == []
+        assert cache.pending_count() == 0
+        assert cache.feed(12) is not None
+        assert screen.header_text().startswith("miniread — 2 feeds")
+    finally:
+        cache.close()
+
+    failing = FakeClient()
+    failing.fail_delete_feed = True
+    application2, cache2, screen2 = make_loaded(failing)
+    try:
+        cache2.store_entry(
+            {
+                "id": 1102,
+                "feed_id": 11,
+                "category_id": 1,
+                "status": "unread",
+                "title": "Entry kept on failure",
+            }
+        )
+        application2.handle_key(Key("DOWN"))
+        application2.handle_key(Key("D", "D"))
+        application2.handle_key(Key("y", "y"))
+        assert application2.wait_for_background(2.0)
+        assert application2.status_error is True
+        assert "Delete feed failed" in application2.status_line()[0]
+        assert "delete rejected" in application2.status_line()[0]
+        assert cache2.feed(11) is not None
+        assert [entry["id"] for entry in cache2.entries(feed_id=11)] == [1102]
+        assert any(feed["id"] == 11 for feed in screen2.feeds)
+    finally:
+        cache2.close()
+
+
+def test_delete_category_refuses_non_empty_and_deletes_empty_only() -> None:
+    client = FakeClient()
+    client.categories_data.append(
+        {"id": 3, "title": "Empty", "hide_globally": False}
+    )
+    config = Config(behaviour=BehaviourConfig(confirm_catchup=False))
+    application, cache, screen = make_loaded(client, config)
+    try:
+        assert screen.rows[screen.list.cursor].title == "All"
+        application.handle_key(Key("D", "D"))
+        assert application.status_error is True
+        assert (
+            "Category 'All' still has 2 feed(s) — move or delete them first"
+            in application.status_line()[0]
+        )
+        assert application.confirm_state is None
+        assert not any(
+            name == "delete_category" for name, _args in client.calls
+        )
+        assert len(client.feeds_data) == 3
+        assert len(cache.feeds()) == 3
+
+        application.handle_key(Key("2", "2"))  # Empty (alphabetical order)
+        assert screen.rows[screen.list.cursor].title == "Empty"
+        application.handle_key(Key("D", "D"))
+        assert application.confirm_state is not None
+        assert "Delete category 'Empty'?" in application.status_line()[0]
+        assert application.status_line()[0].endswith("[y/N]")
+        application.handle_key(Key("y", "y"))
+        assert application.wait_for_background(2.0)
+        assert ("delete_category", 3) in client.calls
+        assert application.status_message == "category deleted: Empty"
+        assert all(category["title"] != "Empty" for category in cache.categories())
+        assert all(row.title != "Empty" for row in screen.rows)
+        assert len(cache.feeds()) == 3
+    finally:
+        cache.close()
+
+    failing = FakeClient()
+    failing.fail_delete_category = True
+    failing.categories_data.append(
+        {"id": 3, "title": "Empty", "hide_globally": False}
+    )
+    application2, cache2, _screen2 = make_loaded(failing)
+    try:
+        application2.handle_key(Key("2", "2"))
+        application2.handle_key(Key("D", "D"))
+        application2.handle_key(Key("y", "y"))
+        assert application2.wait_for_background(2.0)
+        assert application2.status_error is True
+        assert "Delete category failed" in application2.status_line()[0]
+        assert any(c["title"] == "Empty" for c in cache2.categories())
+    finally:
+        cache2.close()
+
+
+def test_create_category_validation_sync_and_failure() -> None:
+    client = FakeClient()
+    application, cache, screen = make_loaded(client)
+    try:
+        application.handle_key(Key("A", "A"))
+        assert application.prompt is not None
+        assert application.prompt.label == "Category name: "
+        application.handle_key(Key("ENTER"))
+        assert application.status_error is True
+        assert "Category name cannot be empty" in application.status_line()[0]
+        assert not any(name == "create_category" for name, _args in client.calls)
+
+        application.handle_key(Key("A", "A"))
+        type_text(application, "M8 Test Category")
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert ("create_category", "M8 Test Category") in client.calls
+        assert application.status_message == "category created: M8 Test Category"
+        assert any(
+            category["title"] == "M8 Test Category"
+            for category in cache.categories()
+        )
+        assert any(row.title == "M8 Test Category" for row in screen.rows)
+        application.handle_key(Key("2", "2"))
+        assert screen.rows[screen.list.cursor].title == "M8 Test Category"
+    finally:
+        cache.close()
+
+    failing = FakeClient()
+    failing.fail_create_category = True
+    application2, cache2, screen2 = make_loaded(failing)
+    try:
+        application2.handle_key(Key("A", "A"))
+        type_text(application2, "Broken Category")
+        application2.handle_key(Key("ENTER"))
+        assert application2.wait_for_background(2.0)
+        assert application2.status_error is True
+        assert "Create category failed" in application2.status_line()[0]
+        assert all(
+            c["title"] != "Broken Category" for c in cache2.categories()
+        )
+        assert all(row.title != "Broken Category" for row in screen2.rows)
+    finally:
+        cache2.close()
+
+
+def test_export_opml_default_custom_path_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    client = FakeClient()
+    application, cache, _screen = make_loaded(client)
+    try:
+        application.handle_key(Key("x", "x"))
+        assert application.prompt is not None
+        assert application.prompt.label == "Export OPML to: "
+        assert application.status_line()[0] == "Export OPML to: ~/miniread.opml"
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        default_path = home / "miniread.opml"
+        assert default_path.exists()
+        assert default_path.read_text(encoding="utf-8") == client.opml_xml
+        assert ("export_opml", None) in client.calls
+        assert application.status_error is False
+        assert "OPML exported to" in application.status_line()[0]
+        assert str(default_path) in application.status_line()[0]
+
+        custom = tmp_path / "nested" / "feeds.opml"
+        application.handle_key(Key("x", "x"))
+        application.handle_key(Key("C-u"))
+        type_text(application, str(custom))
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert custom.read_text(encoding="utf-8") == client.opml_xml
+        assert str(custom) in application.status_line()[0]
+
+        # Empty path cancels without writing or calling the server.
+        before_calls = len(client.calls)
+        application.handle_key(Key("x", "x"))
+        application.handle_key(Key("C-u"))
+        application.handle_key(Key("ENTER"))
+        assert application.status_line()[0] == "Export cancelled"
+        assert len(client.calls) == before_calls
+
+        # Server/export failure is reported and leaves prior files intact.
+        client.fail_export = True
+        original = default_path.read_text(encoding="utf-8")
+        application.handle_key(Key("x", "x"))
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert application.status_error is True
+        assert "OPML export failed" in application.status_line()[0]
+        assert "export failed" in application.status_line()[0]
+        assert default_path.read_text(encoding="utf-8") == original
+
+        # Filesystem errors are reported on the status line too.
+        client.fail_export = False
+        application.handle_key(Key("x", "x"))
+        application.handle_key(Key("C-u"))
+        type_text(application, str(tmp_path))  # a directory, not a file
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert application.status_error is True
+        assert "OPML export failed" in application.status_line()[0]
     finally:
         cache.close()
 

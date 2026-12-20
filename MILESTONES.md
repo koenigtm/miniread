@@ -3,8 +3,8 @@
 *Draft, 2026-12-07; M0 complete 2026-12-19, M1 complete
 2026-12-19, M2 complete 2026-12-19, M3 complete 2026-12-19, M4
 complete 2026-12-19, M5 complete 2026-12-19, M6 complete
-2026-12-20, M7 complete 2026-12-20.  M8–M10 are open; implementation
-has not started on them yet.*
+2026-12-20, M7 complete 2026-12-20, M8 complete 2026-12-20.  M9–M10
+are open; implementation has not started on them yet.*
 
 Each milestone ends in a **checkpoint**: a demonstrable, verifiable
 state.  Checklist items use `[x]` = done and `[ ]` = open.  A
@@ -366,35 +366,58 @@ decisions:
 
 ## M8 — Feed management
 
-- [ ] Add feed: prompt for URL → `POST /v1/discover` → offer choices →
+- [x] Add feed: prompt for URL → `POST /v1/discover` → offer choices →
       `POST /v1/feeds` (category optional; an `app_choose` list picker
       when discovery returns several subscriptions, a category prompt
       that finds, creates or defers to the server default)
-- [ ] Edit feed: title/category change (`PUT /v1/feeds/{id}`; `e` on a
+- [x] Edit feed: title/category change (`PUT /v1/feeds/{id}`; `e` on a
       category row renames the category instead)
-- [ ] Delete feed with confirmation (`DELETE /v1/feeds/{id}`); `D` on
+- [x] Delete feed with confirmation (`DELETE /v1/feeds/{id}`); `D` on
       a category deletes it — but only when it has no feeds, because
       Miniflux 2.3.1 cascade-deletes the feeds of a deleted category
-- [ ] Category management: create (`A`)/rename (`e`)/delete (`D`,
+- [x] Category management: create (`A`)/rename (`e`)/delete (`D`,
       empty only) via `/v1/categories`, `1`–`9` jumps in feed list
-- [ ] OPML export (`GET /v1/export` → file prompt; `x`; raw-text
+- [x] OPML export (`GET /v1/export` → file prompt; `x`; raw-text
       HTTP request, the endpoint answers XML not JSON)
 
-**Checkpoint 8:** add a feed on the live server via miniread, rename
-it, delete it — all under a pty and verified server-side through the
-API after each step.  `a` with https://www.timescale.com/blog/rss/
-discovers one subscription (the server redirects to tigerdata.com),
-creates a feed in the default category ("feed added" on the status
-line; `GET /v1/feeds` confirms), `e` renames it (server-side title
-verified; the title prompt comes pre-filled and is edited in place),
-`D` + `y` deletes it (server-side verified; the feed list repaints
-without it).  Category round-trip: `A` creates "M8 Test Category",
-`2` jumps to it (second category in title order), `e` renames it
-(server-side verified), `D` + `y` deletes it (server-side verified).
-`x` exports the OPML to `~/miniread.opml` (valid OPML 2.0, one
-outline per feed).  Finally `D` on a non-empty "All" category is
-refused with "still has 1 feed(s) — move or delete them first" and
-all feeds stay intact.  Design decisions:
+**Checkpoint 8 (done, 2026-12-20):** verified live under a pty against
+`http://eber/miniflux` with temporary `XDG_CONFIG_HOME` and
+`XDG_CACHE_HOME` (helper script `/tmp/opencode/m8_live_check.py`,
+token supplied via `MINIREAD_LIVE_TOKEN` in the environment, not
+committed).  Baseline: categories `All` (15), `MyFirstCategory` (19),
+`MySecondCategory` (17); feeds `Ars Technica` (1084), `Atlas Obscura -
+Latest Places` (1081), `Hackaday` (1085), `Tildes Atom feed` (1078);
+602 unread.  Run details: startup connected with 4 feeds / 602 unread;
+`a` prompted `Feed URL:`, submitted
+`https://www.timescale.com/blog/rss/`, discovery returned one
+subscription and the optional category prompt was accepted empty;
+`POST /v1/feeds` created feed **1100** titled `Tiger Data Blog` at
+redirected URL `https://www.tigerdata.com/blog/rss` in default
+category `All` (15), status `feed added: Tiger Data Blog`; `1` + `j`
+selected it and `e` showed pre-filled `Feed title: Tiger Data Blog`
+edited in place by appending ` M8 Live Renamed` (the pty diff only
+echoed changed cells; server confirmed full title), category prompt
+pre-filled `All`, PUT updated feed **1100** to `Tiger Data Blog M8
+Live Renamed`; `D` prompted `Delete feed 'Tiger Data Blog M8 Live
+Renamed'? [y/N]`, `y` deleted it (`GET /v1/feeds/1100` → 404) and the
+list repainted without it with `feed deleted: ...`; `A` created
+category **24** `M8 Test Category`, `2` jumped to it (second in title
+order `['All', 'M8 Test Category', 'MyFirstCategory',
+'MySecondCategory']`), `e` showed pre-filled `Category name: M8 Test
+Category`, appended ` Renamed`, PUT renamed it to `M8 Test Category
+Renamed` (server-verified), `D` + `y` deleted category **24** (id
+absent from `GET /v1/categories`); `x` showed `Export OPML to:
+~/miniread.opml`, ENTER wrote `/home/vibes/miniread.opml` (1306 bytes,
+status `OPML exported to /home/vibes/miniread.opml`), valid OPML 2.0
+with 4 feed outlines matching the 4 server feed URLs; `D` on non-empty
+`All` was refused with `Category 'All' still has 1 feed(s) — move or
+delete them first` and no category/feed API call was made; `Q` exited 0
+with alternate-screen/cursor restoration and no traceback.  Cleanup:
+temporary feed 1100, category 24 and `/home/vibes/miniread.opml` were
+removed; two earlier aborted verification attempts created and removed
+temporary feeds 1098 and 1099 (cleanup ran, no leftover categories or
+OPML).  Final API state matched baseline exactly (same 3 categories, 4
+feeds IDs, 602 unread).  Design decisions:
 
 - **Miniflux cascade hazard:** 2.3.1's `DELETE /v1/categories/{id}`
   deletes every feed of the category (`feeds.category_id` is
@@ -457,7 +480,7 @@ following only MANUAL.md.
 | M5 shell + feed list  | done        | done        |
 | M6 entry list         | done        | done        |
 | M7 article view       | done        | done        |
-| M8 feed management    | open        | — |
+| M8 feed management    | done        | done        |
 | M9 polish + release   | open        | — |
 | M10 post-0.1          | open        | — |
 
@@ -858,3 +881,89 @@ parallel once M0 lands.
     full keybinding/man-page documentation, theming, performance and
     crash-safety audit; `article.*` config keybindings and terminal
     restore are already covered.
+
+- **M8 feed management (2026-12-20):**
+  - **Implementation:** `miniread.api` adds `Subscription` and
+    `Client.discover(url)` (alias `discover_subscriptions`) posting
+    `{"url": url}` to `POST /v1/discover`.  `miniread.cache` adds
+    `forget_feed` (removes feed, its entries and pending writes for
+    those entries) and `forget_category` (removes category and detaches
+    stale feed/entry category references without deleting feeds), plus
+    module helpers `cache_forget_feed`/`cache_forget_category`; schema
+    remains v1 (disposable).  `miniread.app` adds modal `ChoiceState`
+    and `open_choose`/`app_choose` with j/k/arrows/PgUp/PgDn/SPACE/g/G/
+    Home/End navigation, ENTER select, ESC/q cancel, Q quit, status
+    hint `j/k move — ENTER select — ESC cancel`, labelled list overlay,
+    and no curses calls from workers.  `miniread.ui.feedlist` replaces
+    the `a`/`A`/`e`/`D`/`x` placeholders and updates binding/help
+    descriptions: add-feed URL prompt → background discovery → single
+    subscription proceeds or `app_choose` picker for several (0
+    subscriptions is a status error) → optional category prompt
+    resolving existing titles case-insensitively, creating a new
+    category (persisted via returned category + snapshot), or empty
+    for server default; edit feed prompts pre-filled title/category and
+    sends only changed fields (unchanged = `No changes`); category
+    rename pre-filled and validated; feed delete always confirms
+    (`respect_config=False`, ignoring `confirm_catchup=false`); `D` on
+    a category first counts feeds from the snapshot and refuses
+    non-empty ones with `Category '<title>' still has <N> feed(s) —
+    move or delete them first` without confirmation/API call;
+    empty-category delete confirms; OPML export prompts `Export OPML
+    to: ` pre-filled `~/miniread.opml`, fetches raw XML in a worker,
+    creates parent directories and writes UTF-8 to the expanded path;
+    successes report `feed added/updated/deleted`, `category
+    created/renamed/deleted`, `OPML exported to <path>`; errors use
+    `HttpError.error_message` when present.
+  - **Transaction/rollback behavior:** newly created categories used
+    by add-feed/edit-feed are deleted and forgotten from cache if the
+    subsequent feed create/update fails, but never rolled back after a
+    successful feed mutation.  Failed API deletions leave cache/UI
+    intact.  After a successful mutation the worker reloads a fresh
+    snapshot; if that reload fails, the mutation's cache state is kept
+    and the status adds `(reload failed: ...)` rather than rolling
+    back server state.
+  - **Live verification details (2026-12-20):** see Checkpoint 8
+    above.  Discovery for `https://www.timescale.com/blog/rss/`
+    returned one subscription titled `Tiger Data Blog` at
+    `https://www.tigerdata.com/blog/rss` (Miniflux redirects to
+    tigerdata.com); feed creation returned feed 1100 in default
+    category All (15).  Mutual category rename/create/delete verified
+    under pty and via API; OPML was 1306 bytes with 4 `type="rss"`
+    outlines matching `feed_url`s.  Guard message observed with live
+    count `1` in `All` (only Tildes Atom feed was in `All`; the other
+    three existing feeds belong to the two named categories).
+  - **Live mutations and restoration:** created feed 1100, renamed it,
+    deleted it; created category 24, renamed it to `M8 Test Category
+    Renamed`, deleted it; wrote and removed `/home/vibes/miniread.opml`.
+    Two aborted verification attempts created and cleaned up temporary
+    feeds 1098 and 1099.  Final categories/feeds/counters matched
+    baseline (`All` 15, `MyFirstCategory` 19, `MySecondCategory` 17;
+    feeds 1084/1081/1085/1078; 602 unread); temporary `XDG_*` dirs
+    under `/tmp/opencode` removed.
+  - **Tests:** `tests/test_api.py` (discover success/404 with server
+    message), `tests/test_cache.py` (forget feed/entries/pending,
+    forget category and detach stale references), `tests/test_feedlist.py`
+    (single/multi discovery + picker + background responsiveness,
+    validation/discovery errors, add with default/existing/new category
+    and rollback, edit feed prefill/cancel/no-op/rename/move/failure,
+    category create/rename/delete and empty guard, delete confirmation
+    with cache cleanup/failure, OPML default/custom/cancel/export/fs
+    errors), `tests/test_app.py` (app_choose modal rendering/navigation/
+    selection/cancel/quit), `tests/test_help.py` (new descriptions, no
+    `(M8)` placeholder), and a local pty Checkpoint 8 test in
+    `tests/test_app_pty.py` with extended fake server support for
+    discover, feed/category CRUD, cascade-delete simulation and OPML
+    export.  Full suite: `349 passed, 4 skipped`
+    (`python3 -m pytest -q`).
+  - **Open issues / notes for M9:** no M8 blockers known.  The
+    add-feed category prompt resolves categories against a fresh
+    `GET /v1/categories` in the worker, so a category created
+    concurrently still matches; newly created categories are rolled
+    back only when the following feed mutation fails.  Miniflux
+    returns no category GET endpoint (only list/create/update/delete),
+    which is why server verification checks the category list.  M9
+    should add config keybinding redefinition/macros, `:source`/scripted
+    commands, theming, performance work, crash-safety audit, MANUAL/
+    README/man-page updates, and re-run the gated live integration
+    suite; `feedlist.*` overrides and M8 action bindings already flow
+    through the existing live keymap/help validation.
