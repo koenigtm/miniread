@@ -174,15 +174,14 @@ writes, flush on reconnect) is exercised once the app shell exists
       with width clipping, padding and scrolling; no custom
       double-buffer or ANSI escape output
 - [x] Test harness: widget/draw tests run against a mock or curses
-      test double; `examples/demo_tui.py` exercises the live curses
-      terminal path
+      test double
 
 **Checkpoint 4 (done, 2026-12-19):** `python3 -m pytest -q` passes the
 unit suite (`219 passed, 4 skipped`; the 4 live integration tests are
 still gated by `MINIREAD_TEST_URL`/`MINIREAD_TEST_TOKEN`).  The new
-`tests/test_tui_term.py`, `tests/test_tui_input.py`,
-`tests/test_tui_draw.py` and `tests/test_demo_tui.py` exercise the
-curses layer with fake modules and windows: `Terminal` setup/teardown
+`tests/test_tui_term.py`, `tests/test_tui_input.py` and
+`tests/test_tui_draw.py` exercise the curses layer with fake modules
+and windows: `Terminal` setup/teardown
 on normal, body-exception and failed-setup paths, unsupported
 `curs_set(0)` ignored, colour pairs/`NO_COLOR`, `window_size` and
 `KEY_RESIZE` fallbacks (including 1x1 and 0x0 screens), key
@@ -190,24 +189,7 @@ normalisation (special keys, F1–F12, printable UTF-8, Ctrl keys,
 ESC/TAB/ENTER/BACKSPACE, `get_wch` plus `getch` fallback), display-width
 clipping/padding, scrolling lists, reversed header and status line,
 frame layout degradation on tiny terminals, and centered overlay
-window creation.  The live demo verifies the curses path under a pty:
-
-```
-printf 'jjkkq' | TERM=xterm-256color script -qec \
-  "PYTHONPATH=src python3 examples/demo_tui.py" /tmp/opencode/demo.out
-```
-
-exits 0.  The captured transcript contains the alternate-screen entry
-(`\x1b[?1049h`), reversed header (`miniread M4 curses demo — j/k move,
-q quit`), rows `Entry 01`…`Entry 22` and the status line `Cursor 1/60
-(j/k move, q quit)`; the `j`/`k` keypresses update the status cursor
-(`Cursor 2/60` full repaint, then incremental cell updates `3`, `2`,
-`1` on subsequent moves), and `q` exits cleanly with the cursor
-restored (`\x1b[?25h`) and the alternate screen left
-(`\x1b[?1049l`).  A delayed-input run
-(`(sleep 0.2; printf j; sleep 0.15; printf j; sleep 0.15; printf k;
-sleep 0.15; printf q; sleep 0.1) | TERM=xterm-256color script -qec …`)
-also exits 0 with the same terminal restore.  Resize handling
+window creation.  Resize handling
 (`Terminal.handle_resize`/`resize`, `Frame.resize`) is unit-tested;
 wiring `KEY_RESIZE` into the app loop is exercised in M5.
 
