@@ -64,11 +64,16 @@ the local cache
 or quit
 .RB ( n ).
 .PP
-Exit status is 0 on normal exit, 2 for configuration, token, non-TTY or
-cache-rebuild errors (with a one-line
+Exit status is 0 on normal exit, 2 for configuration, token, missing
+dependency, non-TTY or cache-rebuild errors (with a one-line
 .B miniread:
 diagnostic on stderr), 1 for fatal runtime errors after the terminal
-has been restored, and 130 on keyboard interrupt.
+has been restored, and 130 on keyboard interrupt.  From a source
+checkout, the executable
+.I src/miniread.py
+can be symlinked onto
+.B PATH
+and run without installation or third-party Python packages.
 .SH SCREENS
 Every screen has single-key commands and the global keys:
 .TP

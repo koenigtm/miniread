@@ -29,10 +29,16 @@ Options:
 | `-h, --help`        | print help                                     |
 
 miniread requires an API token and a real terminal (standard input and
-output must be a TTY).  Configuration errors, missing tokens and
-non-TTY startup produce a single `miniread: …` diagnostic on stderr and
-exit status 2.  `--dump-url`, `--version` and `--help` work without a
-token; `--rebuild-cache` requires both a token and a reachable server.
+output must be a TTY).  Configuration errors, missing tokens, missing
+Python dependencies and non-TTY startup produce a single `miniread: …`
+diagnostic on stderr and exit status 2.  `--dump-url`, `--version` and
+`--help` work without a token; `--rebuild-cache` requires both a token
+and a reachable server.
+
+From a source checkout, `src/miniread.py` is an executable launcher and
+may be symlinked onto `PATH` (for example
+`ln -s /opt/miniread/src/miniread.py ~/.local/bin/miniread`); no
+installation or third-party Python packages are required.
 
 On startup miniread loads the configuration, opens the **feed list**,
 and shows any cached categories/feeds immediately (marked `(cached)` in

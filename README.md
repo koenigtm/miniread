@@ -75,31 +75,27 @@ miniread
 ├── http.py        minimal HTTP client layer (urllib.request, token auth, typed errors)
 ├── api.py         Miniflux REST API bindings (typed accessors)
 ├── cache.py       SQLite cache: entries, feed metadata, pending writes
-├── render.py      HTML → plain text rendering of article bodies (M7)
+├── render.py      HTML → plain text rendering of article bodies
 ├── tui/
 │   ├── term.py    curses setup/teardown, colours, resize handling
 │   ├── draw.py    curses windows: frames, lists, status line
 │   └── input.py   key handling via curses get_wch/getch, key names
 ├── ui/
-│   ├── command.py    line editor, prompts and text input (M5)
-│   ├── feedlist.py   the group-buffer screen (M5, feed management M8)
-│   ├── entrylist.py  the article-list screen (M6)
-│   ├── article.py    the pager (M7)
-│   └── help.py       live keybinding/macro help screen (M5)
-├── app.py         screen stack, command prompt, jobs and shared state (M5)
+│   ├── command.py    line editor, prompts and text input
+│   ├── feedlist.py   the group-buffer screen and feed management
+│   ├── entrylist.py  the article-list screen
+│   ├── article.py    the pager
+│   └── help.py       live keybinding/macro help screen
+├── app.py         screen stack, command prompt, jobs and shared state
 └── main.py        entry point, command line dispatch
 ```
 
-Milestones M0–M8 are implemented, and M9 supplies the 0.1 polish
-(keybinding/macro handling, scripting hook, theming, crash-safety and
-documentation).  The milestone-by-milestone implementation record and
-post-0.1 ideas live in [MILESTONES.md](MILESTONES.md).  In summary:
-the configuration loader validates every section and key; the HTTP/API
+The configuration loader validates every section and key; the HTTP/API
 layer speaks to Miniflux with token auth and typed errors; the SQLite
 cache stores feeds, categories, entry metadata and content with a
-pending-write queue; and the curses UI provides feed list, entry list,
-article pager, live help, command prompt and feed/category management
-(add, edit, delete, OPML export).
+pending-write queue; and the curses UI provides the feed list, entry
+list, article pager, live help, command prompt and feed/category
+management (add, edit, delete, OPML export).
 
 Notes on the major choices:
 
@@ -139,7 +135,14 @@ Notes on the major choices:
 * A Unix-like OS with a VT100/xterm-compatible terminal.  Miniflux
   server ≥ 2.0 with an API token.
 
-On Debian 12 this is:
+There are no third-party runtime dependencies, so a standard Debian 12
+installation needs only `python3` (3.11) to run miniread.  If a required
+Python module is missing, startup fails with a one-line `miniread:`
+diagnostic naming that dependency and suggesting `pip` or the system
+package manager, rather than a traceback; installation method is left
+to the user.
+
+For development and the test suite on Debian 12:
 
 ```
 apt install python3 python3-venv python3-pip python3-pytest
@@ -148,7 +151,26 @@ apt install python3 python3-venv python3-pip python3-pytest
 ## Build and install
 
 miniread uses standard Python packaging (`pyproject.toml`) — there is
-no Makefile:
+no Makefile.  `pip install .` resolves dependencies from PyPI if any are
+ever added; currently there are none.
+
+### Run directly from a source tree
+
+`src/miniread.py` is an executable launcher that locates the package
+without installation.  Symlink it onto `PATH`:
+
+```
+ln -s /opt/miniread/src/miniread.py ~/.local/bin/miniread
+miniread --version
+```
+
+The launcher follows the symlink to find its source tree, so it works
+from any working directory.  Running from a checkout is also possible
+with `PYTHONPATH=src python3 -m miniread`.
+
+### Install with pip
+
+Create a virtual environment and install the project:
 
 ```
 python3 -m venv .venv
@@ -162,19 +184,6 @@ For a non-editable install, use `pip install .` (or `pipx install .`).
 (`miniread.main:main`), so the installed command is on `PATH` inside
 the virtual environment.  Integration tests are skipped unless
 `MINIREAD_TEST_URL` and `MINIREAD_TEST_TOKEN` are set.
-
-Manual usage from the source tree:
-
-```
-python -m miniread
-```
-
-or, after an editable install:
-
-```
-pip install -e .
-miniread
-```
 
 ## Configuration
 
@@ -245,13 +254,13 @@ temporarily mutate.
 
 ## Status
 
-Version 0.1.0.  Milestones M0–M8 are complete and M9 completes the
-0.1 release work (keybinding redefinition and macros, `:source`
-scripting hook, theming/`NO_COLOR`, performance and crash-safety
-checks, and documentation including the `miniread(1)` man page).  The
-detailed implementation log and post-0.1 candidates are in
-[MILESTONES.md](MILESTONES.md).  See [MANUAL.md](MANUAL.md) or
-`man ./miniread.1` for the user manual.
+Version 0.1.0 is a complete console client: configuration, Miniflux
+API and cache handling, feed/category management with OPML export,
+three-screen reading with background refresh and offline queuing,
+keybindings, macros, `:source` scripting, theming/`NO_COLOR`, live
+help, and the `miniread(1)` man page.  See [MANUAL.md](MANUAL.md) or
+`man ./miniread.1` for the user manual.  Implementation history and
+post-0.1 ideas are tracked in [MILESTONES.md](MILESTONES.md).
 
 ## License
 

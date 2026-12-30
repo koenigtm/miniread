@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import textwrap
 import tomllib
 from pathlib import Path
 
@@ -75,3 +76,80 @@ def test_pyproject_metadata() -> None:
     assert project["dependencies"] == []
     assert project["scripts"]["miniread"] == "miniread.main:main"
     assert any(dep.startswith("pytest") for dep in project["optional-dependencies"]["test"])
+
+
+def test_source_launcher_can_be_symlinked_onto_path(tmp_path: Path) -> None:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    link = bindir / "miniread"
+    link.symlink_to(ROOT / "src" / "miniread.py")
+
+    env = os.environ.copy()
+    for key in ("MINIREAD_CONFIG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        env.pop(key, None)
+    env["HOME"] = str(tmp_path / "home")
+    (tmp_path / "home").mkdir()
+
+    version = subprocess.run(
+        [str(link), "--version"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert version.returncode == 0
+    assert version.stdout.strip() == f"miniread {__version__}"
+    assert version.stderr == ""
+
+    dump = subprocess.run(
+        [str(link), "--dump-url"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dump.returncode == 0
+    assert dump.stdout == "http://localhost:8080\n"
+    assert dump.stderr == ""
+
+
+def test_missing_python_dependency_is_reported_cleanly(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    for key in ("MINIREAD_CONFIG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        env.pop(key, None)
+    env["HOME"] = str(tmp_path)
+    env["PYTHONPATH"] = str(SRC)
+    code = textwrap.dedent(
+        """
+        import builtins
+
+        real_import = builtins.__import__
+        def fake_import(name, *args, **kwargs):
+            if name == "curses":
+                raise ModuleNotFoundError("No module named 'foo'", name="foo")
+            return real_import(name, *args, **kwargs)
+
+        builtins.__import__ = fake_import
+        from miniread.main import main
+        raise SystemExit(main(["--dump-url"]))
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("miniread: missing required dependency 'foo'")
+    assert "pip" in lines[0]
+    assert "package manager" in lines[0]
