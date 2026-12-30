@@ -497,511 +497,288 @@ M4–M7 are the vertical slice that makes it a reader; M8–M9 round it
 out to a release.  M2 and M4 are independent and can be developed in
 parallel once M0 lands.
 
-## Findings / open issues
+## Information of possible interest
 
-- **M3 cache (2026-12-19):**
-  - `--rebuild-cache` now performs a real rebuild and requires an API
-    token and reachable server: without a token it prints
-    `miniread: no API token configured; …` and exits 2; network/API/cache
-    failures print a single `miniread: …` line on stderr and exit 2 (no
-    traceback).  The M1 placeholder test expecting exit 0 with no config
-    was replaced accordingly.
+- **Cache and offline data model (M3/M6):**
   - Cache read helpers return dictionaries in Miniflux API shape
     (categories, feeds with nested `category`, entries with nested
-    `feed`), so UI code can share live/cached rendering.  Entries store
+    `feed`), so UI code shares live/cached rendering.  Entries store
     metadata + HTML content; `update_entry_content` replaces scraped
     content without queueing pending writes.
-  - Optimistic flag updates (`update_entry_flags`,
-    `set_entry_read`, `set_entry_starred`, `set_entries_status`) update
-    the cached entry immediately and enqueue/coalesce pending writes.
-    `store_entries` re-applies unsynced pending writes so a server
-    refresh cannot clobber local optimistic state before it is flushed.
-  - Pending-write retry/flush remains open for M5 (as planned).  Status
-    writes can be replayed idempotently with `PUT /v1/entries`; starred
-    writes are desired-state values (`"1"`/`"0"`) but Miniflux exposes
-    only the toggle endpoint `PUT /v1/entries/{id}/bookmark`, so the M5
-    flush must GET the entry and toggle only when the current star flag
-    differs from `PendingWrite.desired_starred`.
-  - `pending_mark_synced` records `synced_at` and keeps the row (excluded
-    from default `pending_list`/`pending_count`); M5 should either remove
-    synced rows after a successful flush or prune them to keep the queue
-    bounded.  `pending_mark_error` records attempts/last_error for retry
-    diagnostics.
-  - `cache_unread_counts` / `Cache.unread_counts()` computes totals per
-    feed and category from cached entries (using the feed's category as a
-    fallback); cached `feed_count`/`total_unread` fields from
-    `?counts=true` are preserved but not used for computed counters.
-  - Live instance on 2026-12-19 held 3 categories, 4 feeds and 580 entries
-    (575 unread); rebuild fetched all entries in one page (`limit=1000`).
-    `SCHEMA_VERSION = 1`; version mismatches and corrupt cache files are
-    dropped and recreated automatically (no migrations).
+  - Optimistic flag updates (`update_entry_flags`, `set_entry_read`,
+    `set_entry_starred`, `set_entries_status`) update the cached entry
+    immediately and enqueue/coalesce pending writes.  `store_entries`
+    re-applies unsynced pending writes so a server refresh cannot clobber
+    local optimistic state before it is flushed.
+  - `Cache.unread_counts()` computes per-feed/category totals from cached
+    entries (using the feed's category as fallback); cached `feed_count` /
+    `total_unread` fields from `?counts=true` are preserved but not used
+    for computed counters.  `unreads` counter keys are strings.
+  - `SCHEMA_VERSION = 1`; cache schema changes are never migrated —
+    version mismatches and corrupt cache files are dropped and recreated.
+    `--rebuild-cache` performs a real rebuild and requires a token and a
+    reachable server (one-line diagnostics, exit 2).
+  - Offline marks update cache optimistically; `App.flush_pending_writes`
+    replays status updates via `PUT /v1/entries` and starred desired state
+    via a GET followed by `toggle_bookmark` only when the server differs.
+    Successful pending rows are removed; failures retain attempts and
+    `last_error`.
 
-- **M4 terminal foundation (2026-12-19):**
-  - Public API is in `miniread.tui.term` (`Terminal`, `run_in_terminal`,
-    `window_size`, `Size`, `Colors`/`ColorPair`, `setup_colors`,
-    `no_color_requested`, `is_resize_key`), `miniread.tui.input` (`Key`,
-    `decode_key`, `normalize_key_name`, `key_name`, `KeyReader`,
-    `read_key`) and `miniread.tui.draw` (`Frame`, `ScrollableList`,
-    `ListRow`, `draw_text`/`draw_header`/`draw_status`/`draw_frame`,
+- **Terminal layer public API (M4):**
+  - `miniread.tui.term`: `Terminal`, `run_in_terminal`, `window_size`,
+    `Size`, `Colors`/`ColorPair`, `setup_colors`, `no_color_requested`,
+    `is_resize_key`.
+  - `miniread.tui.input`: `Key`, `decode_key`, `normalize_key_name`,
+    `key_name`, `KeyReader`, `read_key`.
+  - `miniread.tui.draw`: `Frame`, `ScrollableList`, `ListRow`,
+    `draw_text`/`draw_header`/`draw_status`/`draw_frame`,
     `char_width`/`display_width`/`clip_text`/`fit_text`,
-    `create_window`/`create_centered_window`), re-exported from
-    `miniread.tui`.
-  - **Key-name convention for M5–M9:** canonical names are uppercase
-    named keys (`UP`, `DOWN`, `LEFT`, `RIGHT`, `PGUP`, `PGDN`, `HOME`,
-    `END`, `BACKSPACE`, `DELETE`, `INSERT`, `TAB`, `BTAB`, `RESIZE`,
-    `MOUSE`, `F1`–`F12`), `"ENTER"` for Return/Enter, `"ESC"`, and
-    `"SPACE"` for the space bar (with `Key.char == " "`); printable UTF-8
-    characters use themselves as the name and `Key.char`; control keys
-    are `C-a`…`C-z` (lowercase letter, e.g. `C-b`).  MANUAL.md uses both
-    `ENTER` and `RET`; `normalize_key_name()` accepts `RET`/`RETURN`/
-    `ENTER` (and `PgUp`/`PgDn`, `Esc`, `Space`, `C-b`/`Ctrl-b`/`^b`,
-    case-insensitive for multi-character names) and maps them to the
-    canonical names.  M5/M6/M7/M9 keymap code should normalise config
-    tokens with it and dispatch on `Key.name` (a `Key` also compares
-    equal to its name string).  Prompts/line editors should use
+    `create_window`/`create_centered_window`.
+  - All are re-exported from `miniread.tui`.
+
+- **Key-name convention:**
+  - Canonical names are uppercase named keys (`UP`, `DOWN`, `LEFT`,
+    `RIGHT`, `PGUP`, `PGDN`, `HOME`, `END`, `BACKSPACE`, `DELETE`,
+    `INSERT`, `TAB`, `BTAB`, `RESIZE`, `MOUSE`, `F1`–`F12`), `"ENTER"`
+    for Return/Enter, `"ESC"`, and `"SPACE"` for space (`Key.char == " "`).
+    Printable UTF-8 characters use themselves as name and `Key.char`;
+    control keys are `C-a`…`C-z` with lowercase letter.
+  - `normalize_key_name()` accepts `RET`/`RETURN`/`ENTER`, `PgUp`/`PgDn`,
+    `Esc`, `Space`, `C-b`/`Ctrl-b`/`^b`, and case-insensitive
+    multi-character names, mapping them to canonical names.  `Key` also
+    compares equal to its name string.  Config keybindings, keymap code
+    and macro expansions use this normalisation; prompts/line editors use
     `Key.char`/`Key.text` for printable input, including `SPACE`.
-  - **Curses input caveats:** `get_wch()` is preferred and returns
-    printable UTF-8 directly (fallback `getch()` handles ASCII/control
-    bytes and test doubles); ncurses decodes arrows/function keys via
-    `keypad(True)`.  `Terminal` calls `curs_set(0)` best-effort,
-    `curses.set_escdelay(25)` so a lone ESC is delivered promptly
-    (`ESCDELAY_MS`), and `locale.setlocale(LC_ALL, "")` before
-    `initscr()` so UTF-8 is decoded/displayed.  `0x08` and `0x7f` both
-    normalise to `BACKSPACE`; `\t` to `TAB`; `\r`/`\n` and `KEY_ENTER`
-    to `ENTER`; `\x1b` to `ESC`.  Consequently `C-h`, `C-i`, `C-j`, `C-m`
-    are not distinct from `BACKSPACE`/`TAB`/`ENTER`; `\x03` is mapped
-    to `C-c` if received, but in cbreak mode Ctrl-C normally
-    raises `KeyboardInterrupt` (the demo catches it and exits 130 with
-    the terminal restored).
-  - **Terminal/colours/resize:** `Terminal` is an explicit
-    `initscr`/`endwin` context manager that calls `endwin` on every exit
-    path (body exception, setup failure after `initscr`), hides the
-    cursor with unsupported-terminal fallback, sets `keypad(True)`,
-    enables `noecho`/`cbreak`, and builds colour pairs only when
-    `has_colors()` is true and `NO_COLOR` is unset/empty (per
-    no-color.org); `use_default_colors()` failures fall back to
-    `COLOR_BLACK` backgrounds and failed pairs are skipped.  `Colors.attr()`
-    returns `0` when disabled.  `window_size()` uses `getmaxyx` with
-    `LINES`/`COLUMNS` env then 24x80 fallbacks and clamps to at least
-    1x1.  `KEY_RESIZE` decodes to `RESIZE`; M5's app loop should call
-    `term.handle_resize(key)` (clears screen + `update_lines_cols`,
-    returns True for resize) and then `frame.resize()` before repainting.
-    `Frame` creates header/body/status child windows via `newwin` and
-    degrades on tiny terminals (1 row: header only; 2 rows: header +
-    status; 3+ rows: body rows-2); refresh uses per-window
-    `noutrefresh()` + `curses.doupdate()`.  All curses calls should stay
-    on the main thread.
-  - **Drawing/UTF-8:** `draw_text`/`ScrollableList.render` clip and pad by
-    display width using `unicodedata` (wide East Asian = 2 cells,
-    combining marks = 0; control chars/newlines sanitised to spaces) and
-    write with `addnstr`, swallowing `curses.error` at boundaries.
-    `ScrollableList` items may be `str`, `ListRow(text, attr)` or
-    `(text, attr)`; `render()` pads/clears unused rows by default (pass
-    `pad=False` only when stale-row clearing is handled elsewhere).
-    `Key` and `draw_frame`/`Frame` use no ANSI escape output; the box
-    frame uses Unicode box-drawing characters (curses' ACS constants are
-    not exposed by this Python build).
-  - **PTY verification note:** under `script -qec`, curses optimises
-    repaints, so changed status cells (e.g. cursor digit `3`, `2`, `1`)
-    may appear without the full `Cursor N/60` string after the initial
-    paint; this is expected curses diff behaviour, not missing redraws.
-    The demo can be verified by checking the header/list/initial status
-    text, the alternate-screen enter/leave (`\x1b[?1049h`/`\x1b[?1049l`),
-    cursor restoration (`\x1b[?25h`), and exit code 0.
 
-- **M5 application shell + feed list (2026-12-19):**
-  - **Modules/APIs added:** `miniread.app` (`App`, `Screen`, `Binding`,
-    `GLOBAL_BINDINGS`, `ErrorChoiceScreen`, background job helpers),
-    `miniread.ui.command` (`LineEditor`, `InputPrompt`, curses-free and
-    reusable for M8 edit prompts), `miniread.ui.feedlist`
-    (`FeedListScreen`, `FeedListSnapshot`, `format_age`/`align_left_right` and snapshot helpers),
-    `miniread.ui.entrylist` (`EntryListScreen`, `EntrySource`),
-    `miniread.ui.help` (`HelpScreen`, `build_help_lines`).  Added
-    `KeyReader.poll(timeout_ms)` (uses curses' window timeout and
-    restores `timeout(-1)`) and
-    `Client.mark_user_as_read(user_id)` (`PUT
-    /v1/users/{userID}/mark-all-as-read`).
-  - **Screen stack / event loop:** `App` owns the screen stack, shared
-    `config`/`client`/`cache`, status message (error styling), prompt and
-    confirmation state.  `Screen` lifecycle hooks are `on_enter`,
-    `on_resume`, `on_leave`, `on_resize`, `render`, `handle_action`,
-    `command`, `status_text`.  Global bindings are `?` help, `:` command,
-    `q` back one level/quit at root, `Q` quit anywhere (including inside
-    prompts/confirmations as documented for global quit).  A command or
-    confirmation captures keys until resolved; `ESC` cancels.  All
-    curses calls happen in the main loop; background workers only call
-    HTTP/client/cache code and put results on a `queue.Queue`; callbacks
-    run on the main thread when drained.  The loop renders immediately
-    after handling a key (so a quick background refresh still paints a
-    spinner frame), then polls with a 100 ms timeout while jobs are
-    active (blocking timeout when idle).  `KEY_RESIZE`/`RESIZE` invokes
-    `Terminal.handle_resize`, `Frame.resize`, and the current screen's
-    `on_resize` before repainting.  `App.wait_for_background()` is a
-    test/tool helper that joins workers and drains callbacks.
-  - **Keybindings / live help:** defaults live on `Screen.default_bindings`
-    as `Binding(action, keys, description, label=None)`.  `[keybindings]`
-    options of the form `screen.action = keys` are normalised with
-    `normalize_key_name` and validated by `App` at startup; unknown
-    screens/actions/key names raise `ConfigError` (CLI exits 2 with a
-    one-line diagnostic).  Supported screens are `global`, `feedlist`,
-    `entrylist`, `help`.  `App.effective_bindings`/`binding_sections`
-    drive dispatch and the help overlay, so overrides and live map
-    changes appear without restart.  Help is an overlay listing Global
-    keys plus the parent screen's bindings, scrolls with j/k/arrows/
-    PgUp/PgDn/SPACE/g/G/Home/End, closes with `q` (global back) and
-    delegates `:refresh`/`:catchup` to its parent.
-  - **Command prompt:** `LineEditor`/`InputPrompt` supports printable
-    UTF-8 insertion, LEFT/RIGHT/HOME/END, BACKSPACE/DELETE, `C-u`, UP/
-    DOWN history, TAB command-name completion (single match appends a
-    space; multiple matches complete the common prefix), ENTER submit
-    and ESC cancel.  Commands are parsed with `shlex.split`; implemented
+- **Curses input caveats:**
+  - `KeyReader` prefers `get_wch()` (UTF-8 printable input) with
+    `getch()` fallback; `keypad(True)` decodes arrows/function keys.
+    `Terminal` uses `curs_set(0)` best-effort, `set_escdelay(25)`
+    (`ESCDELAY_MS`) for prompt lone-ESC delivery, and
+    `locale.setlocale(LC_ALL, "")` before `initscr()` for UTF-8.
+  - `0x08` and `0x7f` map to `BACKSPACE`; `\t` to `TAB`; `\r`/`\n` and
+    `KEY_ENTER` to `ENTER`; `\x1b` to `ESC`.  See Open issues for the
+    resulting control-key alias limitation.
+
+- **Terminal, colours, resize and drawing:**
+  - `Terminal` is an explicit `initscr`/`endwin` context manager that
+    restores the terminal on every exit path (body exception, setup
+    failure after `initscr`, normal exit); fatal errors are reported as
+    one-line diagnostics.  `NO_COLOR` (no-color.org) disables colour
+    pairs; failed pair/default-background setup degrades safely and
+    `Colors.attr()` returns `0` when disabled.
+  - `window_size()` uses `getmaxyx`, then `LINES`/`COLUMNS`, then 24x80,
+    clamped to at least 1x1.  `KEY_RESIZE` invokes `Terminal.handle_resize`
+    (clear + `update_lines_cols`), `Frame.resize` and the screen's
+    `on_resize`.  `Frame` degrades on tiny terminals (1 row: header only;
+    2: header + status; 3+: body rows-2).  All curses calls stay on the
+    main thread.
+  - `draw_text`/`ScrollableList.render` clip/pad by display width using
+    `unicodedata` (East Asian wide = 2, combining marks = 0; controls and
+    newlines become spaces) and write via `addnstr`, ignoring
+    boundary `curses.error`.  `ScrollableList` accepts `str`,
+    `ListRow(text, attr)` or `(text, attr)` and clears unused rows by
+    default.  Box frames use Unicode box-drawing characters because ACS
+    constants are not exposed by this Python build.
+  - `char_width`/`display_width`/`sanitize_text` use ASCII fast paths;
+    1,000-row entry formatting is ~10 ms and warm CLI startup ~132 ms.
+  - Curses optimises redraws into cursor-addressed cell diffs, so raw
+    terminal bytes are not contiguous screen text.  The pty test helper
+    reconstructs the visible screen (`_TerminalScreen`, `screen_text`,
+    `wait_for_screen[_since]`) and checks alternate-screen enter/leave
+    (`\x1b[?1049h`/`\x1b[?1049l`) and cursor restoration
+    (`\x1b[?25h`).
+
+- **Application shell and command prompt (M5–M9):**
+  - `miniread.app` provides `App`, `Screen`, `Binding`,
+    `GLOBAL_BINDINGS`, `ErrorChoiceScreen`, modal pickers/prompts,
+    background jobs and `App.wait_for_background()`;
+    `miniread.ui.command` provides curses-free `LineEditor`/`InputPrompt`;
+    screens are `feedlist`, `entrylist`, `article`, `help` plus global
+    bindings.
+  - `App` owns screen stack, shared `config`/`client`/`cache`, status and
+    modal state.  Workers only call HTTP/client/cache code and enqueue
+    results; callbacks run on the main thread.  Global bindings: `?`
+    help, `:` command, `q` back/quit at root, `Q` quit anywhere.  The
+    loop renders after keys and polls with a 100 ms timeout while jobs are
+    active (blocking when idle).
+  - Default bindings live on `Screen.default_bindings` as
+    `Binding(action, keys, description, label=None)`.  `[keybindings]`
+    `screen.action = keys` entries are normalised/validated by `App` at
+    startup (unknown screens/actions/keys raise `ConfigError`, exit 2).
+    `App.effective_bindings`/`binding_sections` drive dispatch and help,
+    so config overrides and macros appear live.
+  - `LineEditor`/`InputPrompt` supports UTF-8 insertion, LEFT/RIGHT/HOME/
+    END, BACKSPACE/DELETE, `C-u`, UP/DOWN history, TAB command-name
+    completion, ENTER submit and ESC cancel.  Commands are `shlex`-split:
     `:quit`, `:help`, `:refresh [FEED]`, `:catchup [all|feed|category|
-    NAME|ID]`, and `:source FILE`.  `:source` compiles/executes the file
-    in a namespace containing `app`, `state`, `config`, `client`,
-    `cache`, sets the hook's status message if it set one, and reports
-    missing files/syntax/runtime errors as safe one-line status errors.
-    `:source` is available early (M9's scripting hook item remains open
-    for broader polish/documentation).
-  - **Feed list:** loads cached categories/feeds/unread counts
-    synchronously (`(cached)` in header when applicable), starts a
-    background server load (`GET /v1/categories`, `/v1/feeds`,
-    `/v1/feeds/counters`), stores categories/feeds write-through, and
-    computes category unread totals by summing feed counters once
-    (`unreads` keys are strings).  Feeds carry nested `category`
-    objects; rows are sorted by category title then feed title.  Row
-    rendering: category rows bold with `N unread`; feed rows indented
-    four spaces with unread count, age (`now`/`Xm`/`Xh`/`Xd`), or
-    `[feed error]` + `(fetch error ×N)` from parsing errors.  Bindings:
-    j/k/arrows, `ENTER` (feeds open the entry list; categories show a
-    hint), `n` next unread feed (wraps), `R` refresh all (background),
-    `r` refresh selected feed (feed rows only), `c`/`C` catch-up with
-    confirmation (`confirm_catchup` config skip), `1`–`9` category
-    jumps by sorted category order, `g` reload from server.  Catch-up
-    uses `mark_feed_read`/`mark_category_read` or `me()` +
-    `mark_user_as_read(me["id"])` for all, optimistically marks cached
-    entries read (`set_entries_status(..., queue=False)`), then refreshes
-    the snapshot.  Initial connection failure opens `ErrorChoiceScreen`
-    (`y` continue from cache, `n`/`Q` quit); later failures are status
-    errors.  Placeholders `/`, `a`, `A`, `e`, `D`, `x` are dispatched
-    and shown in help with M6/M8 status messages.
-  - **Minimal entry list (M5 stopgap, M6 extension point):** supports
-    feed/category/all/search `EntrySource` kinds; cache page renders
-    first (`(cached)` header) while the server page is fetched in the
-    background, unwrapped (`total`/`entries`) and written through;
-    rows show `*` starred / `-` read / `N` unread flags with feed title,
-    date and UTF-8-clipped title; movement (j/k/arrows/PgUp/PgDn/SPACE/
-    HOME/END), `R`/`:refresh` reload, `q` back.  `ENTER` is a documented
-    M7 stub and `:catchup` an M6 stub.  `_cache_filters`/`_server_fetch`
-    are the hooks M6 should extend for views (`TAB`/`s`), sorting
-    (`o`/`S`), pagination (`limit`/`offset`), marks and search.
-  - **Startup/CLI behavior change:** normal `miniread` invocation now
-    requires an API token (one-line `miniread: no API token configured;
-    …`, exit 2) and a terminal (`miniread: standard input/output is not
-    a terminal`, exit 2); invalid URLs and invalid keybinding configs
-    are one-line exit 2; `KeyboardInterrupt` exits 130; fatal errors
-    print one line and exit 1.  `Terminal` context manager restores the
-    terminal on all paths.  `--dump-url`, `--rebuild-cache`,
-    `--version`, `--help` and broken-config tests remain unchanged.
-    `tests/test_smoke.py::test_main_without_arguments_returns_zero` was
-    replaced by a test asserting exit 2 with the missing-token
-    diagnostic, matching the new startup contract.
-  - **Tests:** `tests/test_app.py` (screen stack, global q/Q, keymap
-    overrides, background jobs/spinner, prompt/confirm/history/completion,
-    :source, error-choice, run loop/resize), `tests/test_feedlist.py`
-    (formatting, snapshots/no double count, cache→server load, navigation,
-    refresh single/all, catch-up feed/category/all, placeholders, error
-    fallback), `tests/test_entrylist.py` (flags, envelope unwrap,
-    cached/offline, navigation, sources, refresh, stubs),
-    `tests/test_help.py` (live keymap, scroll, overrides, delegation),
-    `tests/test_app_pty.py` (real curses under a local pty + fixture HTTP
-    server, blocked-refresh responsiveness and terminal restoration), plus
-    a `mark_user_as_read` API test and `KeyReader.poll` tests.
-  - **Open issues / notes for M6–M9:** pending-write flush from the M3
-    note was not needed for M5's feed-list actions (catch-up calls the
-    server API and directly updates the cache with `queue=False`), so it
-    remains open for M6/M7 when per-entry marks are added (use GET entry
-    + bookmark toggle for star desired state, and prune synced pending
-    rows).  M6 will need to expand `EntryListScreen` and its bindings
-    (config validation already accepts new actions once added to
-    `default_bindings`), reuse `App.start_background`/`EntrySource`, and
-    add offline pending-write handling.  M7 can add an `ArticleScreen`
-    subclass pushed with `App.push_screen`/an `open_article` helper; the
-    entry list's `ENTER` stub is the hook.  M8 can reuse
-    `App.open_prompt`/`LineEditor` (pre-filled initial text already
-    supported) and `App.start_background`; the feed-list placeholders
-    `/a/A/e/D/x` are already wired in the keymap/help.  Existing
-    `Client` CRUD/OPML/refresh methods cover most M8 calls, but cache
-    forget helpers for deleted feeds/categories and an `app_choose`
-    picker still need to be added/verified in M8.  M9 still owns macro
-    support, full keybinding documentation/man page, theming polish,
-    performance, and crash-safety audit (terminal restore is already
-    exercised in pty tests).
+    NAME|ID]`, `:search`, `:sort`, `:save-entry`, `:browser`, and
+    `:source FILE`.
+  - `:source` executes a Python file with `app`, `state` (alias),
+    `config`, `client`, `cache` and reports missing/syntax/runtime errors
+    as one-line status errors.
+  - `[macros]` supports case-sensitive per-character trigger sequences
+    (`gN` = `g` then `N`) expanding to comma-separated normalised key
+    names.  Triggers take priority over normal bindings on exact match;
+    prefixes buffer until resolved or replayed on mismatch; `ESC` cancels
+    pending prefixes; modals bypass macros; recursive expansion is capped
+    at depth 16.  Help shows a `Macros` section.
+  - `[server]` token comes from CLI, inline config or `api_token_from_file`
+    (non-0600 modes warn).  Normal startup requires a token and TTY;
+    missing token/invalid URL/config are one-line exit 2.  Branches:
+    `--dump-url`, `--rebuild-cache`, `--version`, `--help`;
+    `KeyboardInterrupt` exits 130, fatal errors print one line and exit 1
+    with terminal restored.
+  - Browser launching (`build_browser_command`/`spawn_browser`) POSIX-
+    single-quotes `%u` (or appends the quoted URL), launches `/bin/sh -c`
+    detached with stdin/out/err on `DEVNULL` and returns immediately.
 
-- **M6 entry list (2026-12-20):**
-  - **Implementation:** `miniread.ui.entrylist` now implements the full
-    MANUAL §2.2 surface: line rendering/flags (`N`/`*`/`-`, plus session
-    `d` for entries marked read in this session), views (`TAB`
-    unread↔all, `s` all↔starred, `/` or `:search` search view), sorting
-    (`o` cycles published_at/updated_at/title/unread, `S` reverses),
-    pagination/load-more, marks (`m`/`r`, `d`, `b`/`*`, `n`/`p`, `N`/`P`),
-    `G` fetch content, `R` refresh, `c` catch-up view, `v` browser,
-    `w` save, `:sort`, `:save-entry`.  `ENTER` remains the M7 article
-    view stub.
-  - **Miniflux order mapping finding:** Miniflux 2.3.1's entry API does
-    not accept `updated_at`; its server-side order value is
-    `changed_at`.  The UI keeps the documented `updated_at` user-facing
-    name and maps it to `changed_at` in `_SERVER_ORDER`; `unread` is
-    local-only (fetches by `published_at` then sorts unread-first).
-  - **Offline/queue behavior:** search and pagination fall back to the
-    cache (local LIKE on title/url and limit/offset); failed/offline
-    marks update the cache optimistically and queue pending writes.
-    `App.flush_pending_writes()` was added and is triggered after
-    feed-list/entry-list sync when the queue is non-empty: status
-    writes replay via `PUT /v1/entries`; starred writes GET the entry
-    and call `toggle_bookmark` only when the server state differs;
-    successful rows are removed and failures record `last_error`
-    (`pending_mark_error`).  This resolves the M3/M5 pending-flush open
-    issue; synced rows are removed rather than retained.
-  - **Browser spawning:** `build_browser_command` substitutes `%u`
-    with a POSIX-single-quoted URL (appending the quoted URL if the
-    template has no `%u`); `spawn_browser` runs `/bin/sh -c` with
-    `subprocess.Popen(..., start_new_session=True,
-    stdin/out/err=DEVNULL, close_fds=True)` and returns immediately.
-  - **Live verification details (2026-12-20):** Tildes feed page sizes
-    are 100 from config; live counters during the run were All 300
-    unread / 305 total, MyFirstCategory 228, MySecondCategory 74,
-    Hackaday 108, Ars Technica 120, Atlas Obscura 74.  The checkpoint's
-    old fixed count 51/52 no longer matched the live instance (entries
-    are added by feed refresh); code/tests use total/counter values
-    dynamically.
-  - **Tests:** 292 passed, 4 skipped (`python3 -m pytest -q`); M6
-    adds/expands `tests/test_entrylist.py` and pty checkpoint/offline
-    tests in `tests/test_app_pty.py`, including fake-server checks for
-    views/search, server+cache writes, pending flush, offline fallback,
-    browser `true %u`, `G` success/empty, `d`, `N` and `q`/`Q`.
-  - **Notes for M7/M8:** M7's article screen should be pushed from the
-    entry list's `ENTER` action (currently `Article view arrives in
-    M7`) and can reuse `EntryListScreen._entry_at_cursor`, rendered
-    cache content and mark/star helpers; M8 should replace the
-    feed-list `a`/`A`/`e`/`D`/`x` placeholders and can reuse
-    `App.open_prompt` (pre-filled initial supported), `App.request_confirm`,
-    `App.start_background`, cache invalidations and `http.get_text` for
-    OPML.  The M6 code also added `:browser`, `:search`, `:sort`,
-    `:save-entry` command handling in `app.py`.
+- **Screen behaviour and rendering summary:**
+  - Feed list loads cached data synchronously (`(cached)` header), then
+    loads categories/feeds/feed counters in background; categories are
+    sorted by title then feeds by title.  Rows show unread counts, age
+    (`now`/`Xm`/`Xh`/`Xd`) or `[feed error]`/`(fetch error ×N)`.
+    Bindings cover navigation, refresh, catch-up, category jumps and
+    management; catch-up uses server mark APIs plus optimistic cache
+    updates.  Initial connection failure opens `ErrorChoiceScreen`
+    (`y` cache fallback, `n`/`Q` quit); later failures are status errors.
+  - Entry list implements flags `N`/`*`/`-`/`d` (read in this session),
+    views (`TAB` unread/all, `s` starred, search), sort order/direction,
+    pagination/load-more, per-entry marks, catch-up, content fetch,
+    browser, save, offline cache fallback and pending-write flushing.
+    Long/search views fall back to local cache LIKE/limit/offset when
+    offline.
+  - Article view renders cached HTML with the stdlib renderer:
+    paragraphs/`br`, nested lists/blockquotes, linearised tables,
+    preserved `<pre>`, links as `[n]` markers plus numbered footer,
+    `[image: alt]`, entity decoding, whitespace collapsing, script/style
+    dropping and tolerant malformed/void-tag parsing.  Optional
+    `[rendering] html_renderer` receives HTML on stdin via `/bin/sh -c`;
+    non-zero exit/timeout/error falls back to the built-in renderer with
+    a warning.  Pager supports wrapping/reflow, line/page scroll, `n`/`p`,
+    marks/star sync, link selection/jump, browser, background `r` refetch
+    through `fetch_content` and scrape caching without overwriting the
+    server entry content.  `SPACE` at article end advances to the next
+    unread entry per `open_read_on_next_unread`.
+  - Feed management: `Client.discover(url)` posts `POST /v1/discover`;
+    `ChoiceState`/`app_choose` is a modal picker; add feed resolves
+    categories against a fresh category list, may create a category, and
+    rolls back a newly created category only if the following feed
+    mutation fails.  Edit sends only changed fields (`No changes` if
+    none); category rename/creation use `/v1/categories`; feed/category
+    delete and OPML export (`GET /v1/export` raw XML, prompt default
+    `~/miniread.opml`, parent dirs created) run as background jobs.
+    Cache forget helpers remove feed/entries/pending or detach stale
+    category references.
 
-- **M7 article view (2026-12-20):**
-  - **Implementation:** `miniread.render` adds a stdlib
-    `HTMLParser`-based renderer (paragraphs/`br`, nested lists and
-    blockquotes, linearised tables, preserved `<pre>`, links as `[n]`
-    markers plus a numbered footer, `[image: alt]`, entity decoding,
-    whitespace collapsing, script/style dropping and tolerant parsing
-    of malformed HTML/void tags).  `render_html()` runs the configured
-    `[rendering] html_renderer` through `/bin/sh -c` with the HTML on
-    stdin, trims trailing newlines from stdout, and falls back to the
-    built-in renderer on non-zero exit, timeout or execution error
-    with a recorded warning.  `ArticleScreen` renders the cached HTML
-    of the parent entry list's cursor entry (including cached scraped
-    content), wraps at `rendering.text_width` (0 = terminal width
-    minus margins), scrolls by line/page and supports `g`/`G`/HOME/END,
-    `n`/`p` entry moves, `m`/`b` flags through the parent's sync
-    helpers, `1`–`9` link selection/scroll-to-marker, `v` detached
-    browser opening, `r` background re-fetch through `fetch_content`
-    and resize reflow with no refetch.  `EntryListScreen`'s `ENTER`
-    now pushes `ArticleScreen` via `App.open_article`;
-    `article` is registered in the live keybinding/help validation so
-    `[keybindings] article.*` overrides work.  The pager keeps no
-    content of its own and updates the parent entry/cache on fetch
-    completion even if the user has already navigated back.
-  - **Live verification details (2026-12-20):** under a pty with a
-    temporary `XDG_CACHE_HOME`
-    (`/tmp/opencode/live-m7-f9si0unv/xdg-cache/miniread/cache.db`)
-    against `http://eber/miniflux`: the feed list loaded 4 feeds /
-    602 unread; `n` selected Tildes Atom feed (300 unread), `ENTER`
-    opened its entry list (unread 1/300), and `ENTER` opened the newest
-    unread entry `410594` in the pager, marking it read (server
-    `status=read`, temp cache `status='read'`, unsynced pending
-    queue 0).  `1` showed link 1's Bloomberg URL on the status line;
-    `b` starred `410594` (server `status=read`, `starred=true`;
-    cache `starred=1`, `status='read'`, pending 0); `v` with
-    `:browser sleep 2 # %u` reported `Opening
-    https://www.bloomberg.com/graphics/2026-finland-lapland-mining/ in
-    browser` in 0.054 s while the UI remained alive; `q` repainted the
-    entry list with the `*` flag for read+starred `410594`.
-  - **Live checkpoint details (continued):** after moving to `410571`
-    and opening it (`ENTER`, marked read), `r` fetched the server
-    scraper's 2718-char YouTube page, stored it in the cache with
-    `reading_time=1` while leaving the server entry content unchanged
-    (no `update_content`), and re-rendered it (27 lines, 16 links);
-    `G` jumped to the footer (`[16] https://www.youtube.com/new`), `g`
-    returned to the top, and from the bottom `1` showed `Link 1:
-    https://www.youtube.com/` while jumping back to the in-text `[1]`
-    marker.  A subsequent background `r` followed immediately by `q`
-    returned to the entry list in 0.060 s (with the read row flag
-    visible) while the fetch remained active and finished 1.184 s
-    after `q`; reopening `410571` rendered the cached scraped content
-    instantly.  `SPACE` paged to the bottom of fetched `410571` without
-    marking `410570`, then at the end advanced to `410570` (marked
-    read); on 33-line `410570` one `SPACE` only paged (leaving `410542`
-    unread) and the next `SPACE` at the end advanced to `410542`
-    (marked read), giving three consecutive reads (`410571`, `410570`,
-    `410542`) by `ENTER`/`SPACE` while `410593` stayed unread.  `Q`
-    exited 0 with alternate-screen/cursor restoration and no
-    traceback.  After restarting in the same temp cache, the Tildes
-    starred view showed `410594` with the `*` flag at 1/1 (server
-    starred view total 1, `status=read`, `starred=true`) and `Q` again
-    exited 0 cleanly.
-  - **Live mutations and restoration:** the pre-existing starred entry
-    `406915` (read/starred) was temporarily unstarred via
-    `PUT /v1/entries/406915/bookmark` so the Tildes starred view would
-    contain only the entry starred during the checkpoint.  The run
-    mutated `410594` (read+starred), `410571` (read), `410570` (read)
-    and `410542` (read).  All were restored via `PUT /v1/entries`
-    (`status=unread` for the four entries), `PUT
-    /v1/entries/410594/bookmark` (unstar), and `PUT
-    /v1/entries/406915/bookmark` (restore star).  Final API state
-    matched the pre-run state: `410594` unread/unstarred (682-char
-    content), `410571` unread/unstarred (758), `410570`
-    unread/unstarred (1261), `410542` unread/unstarred (668),
-    `406915` read/starred (600); counters before/after were identical
-    (`reads {1078:5}`, `unreads {1078:300,1081:74,1084:120,1085:108}`)
-    and the only starred id was again `[406915]`.
-  - **Tests:** `tests/test_render.py` (rendering, links, entities,
-    malformed/void/script/style, external runner and fallback
-    warnings), `tests/test_article.py` (pager layout/wrapping/scroll,
-    link selection/jump/browser, mark/star sync/rollback, refetch
-    success/failure/background pop, config `open_read_on_next_unread`,
-    resize re-render without fetch, help/key dispatch/overrides), and
-    `tests/test_app_pty.py` adds a local pty Checkpoint 7 test against
-    the in-process fixture server with blockable fetch-content.  Full
-    suite: `328 passed, 4 skipped` (`python3 -m pytest -q`).
-  - **Open issues / notes for M8/M9:** the live server scraper is
-    external and occasionally rejects sites (`GET
-    /v1/entries/410594/fetch-content` returned HTTP 500 `fetcher:
-    access forbidden (403 status code)` on later checks) or returns
-    varying page sizes (410571 yielded 2698 or 2718 chars across
-    runs); the client correctly treats failures as status errors and
-    stores successful results without updating server content.  M8
-    should replace the feed-list `a`/`A`/`e`/`D`/`x` placeholders using
-    `App.open_prompt` (pre-filled), `App.request_confirm`,
-    `App.start_background`, cache invalidation helpers and
-    `http.get_text` for OPML, and still needs the `app_choose` picker
-    for multi-subscription discovery.  M9 still owns macro support,
-    full keybinding/man-page documentation, theming, performance and
-    crash-safety audit; `article.*` config keybindings and terminal
-    restore are already covered.
+- **Miniflux 2.3.1/API quirks:**
+  - Entry API has no `updated_at` order; the server name is `changed_at`.
+    UI keeps user-facing `updated_at` and maps it to `changed_at` (also
+    accepts `changed_at` alias in `:sort`); `unread` order is local-only
+    (fetch by `published_at`, sort unread-first).
+  - Star state has only a toggle endpoint
+    (`PUT /v1/entries/{id}/bookmark`), so desired-state pending writes
+    require GET + conditional toggle.
+  - `DELETE /v1/categories/{id}` cascade-deletes every feed in the
+    category (`ON DELETE CASCADE`), so the client refuses deleting
+    non-empty categories; move feeds first.  Miniflux has no category GET
+    endpoint (only list/create/update/delete), so verification uses the
+    category list.
+  - OPML `/v1/export` returns XML, not JSON; the client uses the raw-text
+    request path.
+  - Live instance state changes as feeds refresh (feed counts and entry
+    IDs are not fixed); tests and verification use dynamic counts.
+    Live integration tests restore status/star mutations in `finally`.
 
-- **M8 feed management (2026-12-20):**
-  - **Implementation:** `miniread.api` adds `Subscription` and
-    `Client.discover(url)` (alias `discover_subscriptions`) posting
-    `{"url": url}` to `POST /v1/discover`.  `miniread.cache` adds
-    `forget_feed` (removes feed, its entries and pending writes for
-    those entries) and `forget_category` (removes category and detaches
-    stale feed/entry category references without deleting feeds), plus
-    module helpers `cache_forget_feed`/`cache_forget_category`; schema
-    remains v1 (disposable).  `miniread.app` adds modal `ChoiceState`
-    and `open_choose`/`app_choose` with j/k/arrows/PgUp/PgDn/SPACE/g/G/
-    Home/End navigation, ENTER select, ESC/q cancel, Q quit, status
-    hint `j/k move — ENTER select — ESC cancel`, labelled list overlay,
-    and no curses calls from workers.  `miniread.ui.feedlist` replaces
-    the `a`/`A`/`e`/`D`/`x` placeholders and updates binding/help
-    descriptions: add-feed URL prompt → background discovery → single
-    subscription proceeds or `app_choose` picker for several (0
-    subscriptions is a status error) → optional category prompt
-    resolving existing titles case-insensitively, creating a new
-    category (persisted via returned category + snapshot), or empty
-    for server default; edit feed prompts pre-filled title/category and
-    sends only changed fields (unchanged = `No changes`); category
-    rename pre-filled and validated; feed delete always confirms
-    (`respect_config=False`, ignoring `confirm_catchup=false`); `D` on
-    a category first counts feeds from the snapshot and refuses
-    non-empty ones with `Category '<title>' still has <N> feed(s) —
-    move or delete them first` without confirmation/API call;
-    empty-category delete confirms; OPML export prompts `Export OPML
-    to: ` pre-filled `~/miniread.opml`, fetches raw XML in a worker,
-    creates parent directories and writes UTF-8 to the expanded path;
-    successes report `feed added/updated/deleted`, `category
-    created/renamed/deleted`, `OPML exported to <path>`; errors use
-    `HttpError.error_message` when present.
-  - **Transaction/rollback behavior:** newly created categories used
-    by add-feed/edit-feed are deleted and forgotten from cache if the
-    subsequent feed create/update fails, but never rolled back after a
-    successful feed mutation.  Failed API deletions leave cache/UI
-    intact.  After a successful mutation the worker reloads a fresh
-    snapshot; if that reload fails, the mutation's cache state is kept
-    and the status adds `(reload failed: ...)` rather than rolling
-    back server state.
-  - **Live verification details (2026-12-20):** see Checkpoint 8
-    above.  Discovery for `https://www.timescale.com/blog/rss/`
-    returned one subscription titled `Tiger Data Blog` at
-    `https://www.tigerdata.com/blog/rss` (Miniflux redirects to
-    tigerdata.com); feed creation returned feed 1100 in default
-    category All (15).  Mutual category rename/create/delete verified
-    under pty and via API; OPML was 1306 bytes with 4 `type="rss"`
-    outlines matching `feed_url`s.  Guard message observed with live
-    count `1` in `All` (only Tildes Atom feed was in `All`; the other
-    three existing feeds belong to the two named categories).
-  - **Live mutations and restoration:** created feed 1100, renamed it,
-    deleted it; created category 24, renamed it to `M8 Test Category
-    Renamed`, deleted it; wrote and removed `/home/vibes/miniread.opml`.
-    Two aborted verification attempts created and cleaned up temporary
-    feeds 1098 and 1099.  Final categories/feeds/counters matched
-    baseline (`All` 15, `MyFirstCategory` 19, `MySecondCategory` 17;
-    feeds 1084/1081/1085/1078; 602 unread); temporary `XDG_*` dirs
-    under `/tmp/opencode` removed.
-  - **Tests:** `tests/test_api.py` (discover success/404 with server
-    message), `tests/test_cache.py` (forget feed/entries/pending,
-    forget category and detach stale references), `tests/test_feedlist.py`
-    (single/multi discovery + picker + background responsiveness,
-    validation/discovery errors, add with default/existing/new category
-    and rollback, edit feed prefill/cancel/no-op/rename/move/failure,
-    category create/rename/delete and empty guard, delete confirmation
-    with cache cleanup/failure, OPML default/custom/cancel/export/fs
-    errors), `tests/test_app.py` (app_choose modal rendering/navigation/
-    selection/cancel/quit), `tests/test_help.py` (new descriptions, no
-    `(M8)` placeholder), and a local pty Checkpoint 8 test in
-    `tests/test_app_pty.py` with extended fake server support for
-    discover, feed/category CRUD, cascade-delete simulation and OPML
-    export.  Full suite: `349 passed, 4 skipped`
-    (`python3 -m pytest -q`).
-  - **Open issues / notes for M9:** no M8 blockers known.  The
-    add-feed category prompt resolves categories against a fresh
-    `GET /v1/categories` in the worker, so a category created
-    concurrently still matches; newly created categories are rolled
-    back only when the following feed mutation fails.  Miniflux
-    returns no category GET endpoint (only list/create/update/delete),
-    which is why server verification checks the category list.  M9
-    should add config keybinding redefinition/macros, `:source`/scripted
-    commands, theming, performance work, crash-safety audit, MANUAL/
-    README/man-page updates, and re-run the gated live integration
-    suite; `feedlist.*` overrides and M8 action bindings already flow
-    through the existing live keymap/help validation.
+## Open issues
 
-- **M9 polish, macros, docs (2026-12-30):**
-  - **Macros:** config gained `[macros]` with case-sensitive per-character
-    trigger sequences (`gN` means `g` then `N`) and comma-separated
-    expansion key names validated through `normalize_key_name`; other
-    sections remain case-insensitive via a case-preserving parser plus
-    normalised option maps.  `App` buffers trigger prefixes, prioritises
-    exact macro matches over normal bindings, replays buffered keys on
-    prefix mismatch, lets `ESC` cancel a pending prefix, bypasses macros
-    while prompts/confirmations/pickers are active, and guards recursive
-    expansion at depth 16.  The live help screen lists a `Macros` section.
-  - **Performance:** `char_width`/`display_width`/`sanitize_text` gained
-    ASCII fast paths; 1,000-row formatting dropped from ~85 ms to ~10 ms
-    and warm CLI startup measured ~132 ms median.
-  - **Crash safety:** added pty coverage for an injected fatal screen
-    exception (exit 1, one-line `miniread:` diagnostic, no traceback,
-    alternate-screen and cursor restoration) alongside existing Terminal
-    teardown tests.
-  - **PTY robustness:** the pty test helper now reconstructs the visible
-    VT/xterm screen from curses diff output (`_TerminalScreen`,
-    `screen_text`, `wait_for_screen[_since]`); the OPML export test waits
-    on the reconstructed screen so it no longer depends on contiguous raw
-    diff bytes.
-  - **Docs:** README/MANUAL updated to the implemented 0.1 behaviour;
-    added validated roff man page `miniread.1`; pyproject classifier moved
-    to beta.
-  - **Live verification:** `tests/test_integration.py` 4/4 against
-    `http://eber/miniflux` (read-only API surface, read/star mutation with
-    restore, cache rebuild matching server counters).  Full local pty and
-    unit suite passed.
+- **External server-side scraper reliability:** live
+  `GET /v1/entries/{id}/fetch-content` is external and can reject sites
+  (observed HTTP 500 `fetcher: access forbidden (403 status code)`) or
+  return varying page sizes across runs.  The client correctly surfaces
+  failures as status errors and stores successful results without
+  overwriting server content; this remains an upstream limitation.
+- **Terminal control-key aliases:** in cbreak mode/terminal decoding,
+  `C-h`/`C-i`/`C-j`/`C-m` are not distinguishable from
+  `BACKSPACE`/`TAB`/`ENTER` (and Ctrl-C normally raises
+  `KeyboardInterrupt`, exit 130).  Keybindings/macros cannot assign those
+  four control chords distinctly.
+- **`cache_ttl` is accepted and validated but not enforced for automatic
+  expiry:** the client refreshes lists on demand and in the background
+  rather than expiring cached entries automatically.
+- Post-0.1 feature work is tracked separately under M10 (offline queue
+  viewer, enclosure handling, tags, profiles, local filtering rules, CI
+  with disposable Miniflux).
+
+## Outdated and resolved findings and issues
+
+*Temporary section retained for review; remove after review.*
+
+- **M3 cache (2026-12-19 historical notes):**
+  - `--rebuild-cache` replaced the M1 placeholder test expecting exit 0
+    with no config; it now performs a real rebuild (documented in
+    MANUAL/README).
+  - Pending-write flush was open for M5 and later resolved in M6
+    (status replay via `PUT /v1/entries`; star via GET + conditional
+    bookmark toggle; synced rows removed instead of retained).
+    `pending_mark_error` attempts/last_error diagnostics remain as
+    described above.
+  - Live instance snapshot on 2026-12-19: 3 categories, 4 feeds, 580
+    entries (575 unread); rebuild fetched all entries in one page
+    (`limit=1000`).
+
+- **M4 terminal foundation (2026-12-19 historical notes):**
+  - Notes that M5 should wire `term.handle_resize`/`frame.resize` and
+    should normalise keybinding tokens are resolved in M5–M9.
+  - Early `script -qec` PTY note about fragmented curses diff output was
+    superseded by the M9 `_TerminalScreen` reconstruction helper; raw
+    byte checks for full status strings were brittle (fixed in M9).
+
+- **M5 application shell + feed list (2026-12-19 historical notes):**
+  - Placeholders `/`, `a`, `A`, `e`, `D`, `x` were implemented in M6/M8;
+    the M5 minimal entry list / `ENTER` M7 stub / `:catchup` M6 stub and
+    `_cache_filters`/`_server_fetch` extension notes were superseded by
+    full M6/M7 screens.
+  - `:source` "remains open for broader polish/documentation" was
+    completed in M9; notes for M6–M9 (pending flush, `app_choose`,
+    cache forget helpers, macros, man page, theming, performance,
+    crash-safety audit) were completed in subsequent milestones.
+  - Historical test notes: M5 test coverage list and replacement of
+    `tests/test_smoke.py::test_main_without_arguments_returns_zero` with
+    missing-token exit-2 test are now covered by the current suite.
+
+- **M6 entry list (2026-12-20 historical notes):**
+  - M7/M8 integration notes (`ENTER` article stub, placeholders, browser/
+    search/sort/save commands) are resolved.
+  - Live counters during the 2026-12-20 run (All 300 unread/305 total,
+    MyFirstCategory 228, MySecondCategory 74, Hackaday 108, Ars Technica
+    120, Atlas Obscura 74) and the old fixed 51/52 count mismatch are
+    historical; feeds refresh dynamically.  M6 suite was 292 passed,
+    4 skipped.
+
+- **M7 article view (2026-12-20 historical notes):**
+  - M8/M9 notes (feed-list placeholders, `app_choose`, macros/man page/
+    theming/performance/crash-safety) were completed; `article.*`
+    keybindings and terminal restore remain covered.
+  - Live pty checkpoint details (Tildes feed/entries `410594`, `410571`,
+    `410570`, `410542`, `406915`, specific link counts/page sizes,
+    browser timing, read/star mutations and restoration) are historical
+    verification logs only; live scraper variability is noted under Open
+    issues.
+  - M7 suite was 328 passed, 4 skipped.
+
+- **M8 feed management (2026-12-20 historical notes):**
+  - M9 task list and "no M8 blockers known" notes are resolved by M9.
+  - Live pty/API verification logs (discovery of
+    `https://www.timescale.com/blog/rss/` → Tiger Data Blog, temporary
+    feed 1100, category 24, `/home/vibes/miniread.opml`, cleanup of feeds
+    1098/1099 and baseline restoring) are historical.  M8 suite was 349
+    passed, 4 skipped.
+
+- **M9 polish, macros, docs (2026-12-30 historical notes):**
+  - Documentation update/classifier change (README/MANUAL/`miniread.1`,
+    beta classifier) and groff/man validation are completed.
+  - Live verification run details (`tests/test_integration.py` 4/4
+    against `http://eber/miniflux`) and suite counts at the time (371
+    passed with live env; 367 passed/4 skipped locally) are historical
+    verification records.
