@@ -1,0 +1,80 @@
+# =============================================================================
+#                        MINIREAD EXAMPLE CONFIGURATION
+# =============================================================================
+#
+# Copy this file to your configuration directory and edit it there:
+#
+#     mkdir -p ~/.config/miniread
+#     cp examples/config.ini.example ~/.config/miniread/config.ini
+#     chmod 600 ~/.config/miniread/config.ini
+#
+# miniread also honours $MINIREAD_CONFIG and
+# $XDG_CONFIG_HOME/miniread/config.ini.  Unknown sections or options and
+# invalid values are rejected at startup.
+#
+# =============================================================================
+#  >>> REQUIRED: SET YOUR SERVER URL AND API TOKEN BELOW <<<
+# =============================================================================
+
+[server]
+# >>> EDIT THIS: base URL of your Miniflux instance <<<
+url = https://miniflux.example.com
+
+# >>> EDIT THIS: API token from Miniflux -> Settings -> API keys <<<
+# Strongly preferred: put the token in a separate file readable only by
+# you (chmod 600 ~/.config/miniread/token) and point to it here.
+api_token_from_file = ~/.config/miniread/token
+
+# Alternatively, paste the token directly into this file (less secure;
+# keep this file mode 0600 if you do):
+# api_token = paste-your-api-token-here
+
+# HTTP timeout for API requests, in seconds.
+timeout = 15
+
+[reading]
+# Command used to open entry links in a browser; %u is replaced by the URL.
+# Falls back to $BROWSER (with %u appended if absent), then xdg-open %u.
+browser = xdg-open %u
+
+# Initial entry ordering: published_at, updated_at or title.
+sort_order = published_at
+
+# Initial sort direction: asc or desc.
+sort_direction = desc
+
+# Number of entries fetched per page.
+entry_page_size = 100
+
+# When true, SPACE at the end of an article advances to the next unread one.
+open_read_on_next_unread = true
+
+[behaviour]
+# Ask before marking a whole feed/category as read; set to false to skip
+# catch-up confirmations (deletions still ask).
+confirm_catchup = true
+
+[rendering]
+# Maximum text width for article rendering; 0 uses terminal width - margins.
+text_width = 0
+
+# Optional external command that receives article HTML on stdin and prints
+# plain text on stdout, e.g. "lynx -stdin -dump -nolist".
+html_renderer =
+
+[keybindings]
+# Override keybindings with: screen.action = key1, key2
+# (the first key is the primary binding; see MANUAL.md for all actions).
+# Screens: global, feedlist, entrylist, article, help.
+# Examples:
+# entrylist.open = o, RET
+# feedlist.refresh = R
+#
+# A few control-key chords are unavoidably aliased by terminals:
+# C-h/C-i/C-j/C-m overlap BACKSPACE/TAB/ENTER and cannot be bound distinctly.
+
+[macros]
+# Macros send a sequence of keys when a trigger sequence is typed.
+# Option names are case-sensitive key sequences; values are comma-separated
+# key names.  Example: typing g then N runs ENTER, then m.
+# gN = ENTER, m

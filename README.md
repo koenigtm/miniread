@@ -179,8 +179,10 @@ miniread
 ## Configuration
 
 A single INI file, `~/.config/miniread/config.ini` (see
-[MANUAL.md](MANUAL.md) for the complete reference), parsed with the
-standard-library `configparser`:
+[MANUAL.md](MANUAL.md) for the complete reference and
+[examples/config.ini.example](examples/config.ini.example) for an
+annotated starting point), parsed with the standard-library
+`configparser`:
 
 ```ini
 # ~/.config/miniread/config.ini

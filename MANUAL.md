@@ -231,6 +231,8 @@ Configuration is read from, in order of precedence: `-c/--config FILE`,
 `~/.config/miniread/config.ini`.  It is a plain INI file read with the
 standard-library `configparser` (`interpolation=None`, so `%u` in the
 browser command is literal; inline `#`/`;` comments are supported).
+An annotated, ready-to-edit example lives at
+`examples/config.ini.example` in the source repository.
 Unknown sections, unknown options and invalid types are rejected with a
 single `miniread: …` diagnostic and exit status 2.  The API token may
 be inlined or, preferably, read from a file with mode 0600 (other modes
