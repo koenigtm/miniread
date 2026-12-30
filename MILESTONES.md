@@ -557,8 +557,9 @@ parallel once M0 lands.
     (`ESCDELAY_MS`) for prompt lone-ESC delivery, and
     `locale.setlocale(LC_ALL, "")` before `initscr()` for UTF-8.
   - `0x08` and `0x7f` map to `BACKSPACE`; `\t` to `TAB`; `\r`/`\n` and
-    `KEY_ENTER` to `ENTER`; `\x1b` to `ESC`.  See Open issues for the
-    resulting control-key alias limitation.
+    `KEY_ENTER` to `ENTER`; `\x1b` to `ESC`.  Consequently `C-h`, `C-i`,
+    `C-j` and `C-m` cannot be distinguished from `BACKSPACE`, `TAB` and
+    `ENTER`; MANUAL.md documents this note for users.
 
 - **Terminal, colours, resize and drawing:**
   - `Terminal` is an explicit `initscr`/`endwin` context manager that
@@ -692,23 +693,7 @@ parallel once M0 lands.
 
 ## Open issues
 
-- **External server-side scraper reliability:** live
-  `GET /v1/entries/{id}/fetch-content` is external and can reject sites
-  (observed HTTP 500 `fetcher: access forbidden (403 status code)`) or
-  return varying page sizes across runs.  The client correctly surfaces
-  failures as status errors and stores successful results without
-  overwriting server content; this remains an upstream limitation.
-- **Terminal control-key aliases:** in cbreak mode/terminal decoding,
-  `C-h`/`C-i`/`C-j`/`C-m` are not distinguishable from
-  `BACKSPACE`/`TAB`/`ENTER` (and Ctrl-C normally raises
-  `KeyboardInterrupt`, exit 130).  Keybindings/macros cannot assign those
-  four control chords distinctly.
-- **`cache_ttl` is accepted and validated but not enforced for automatic
-  expiry:** the client refreshes lists on demand and in the background
-  rather than expiring cached entries automatically.
-- Post-0.1 feature work is tracked separately under M10 (offline queue
-  viewer, enclosure handling, tags, profiles, local filtering rules, CI
-  with disposable Miniflux).
+None known.  Post-0.1 feature work is tracked separately under M10.
 
 ## Outdated and resolved findings and issues
 
@@ -763,8 +748,7 @@ parallel once M0 lands.
   - Live pty checkpoint details (Tildes feed/entries `410594`, `410571`,
     `410570`, `410542`, `406915`, specific link counts/page sizes,
     browser timing, read/star mutations and restoration) are historical
-    verification logs only; live scraper variability is noted under Open
-    issues.
+    verification logs only.
   - M7 suite was 328 passed, 4 skipped.
 
 - **M8 feed management (2026-12-20 historical notes):**

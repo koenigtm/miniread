@@ -415,7 +415,6 @@ open_read_on_next_unread = true
 
 [behaviour]
 confirm_catchup = true
-cache_ttl = 300
 
 [rendering]
 text_width = 0
@@ -441,18 +440,15 @@ Defaults include
 for the server URL, 15 seconds timeout,
 .B published_at
 descending sort, page size 100,
-.B confirm_catchup=true
 and
-.B cache_ttl=300 .
+.BR confirm_catchup=true .
 The browser command falls back to
 .B $BROWSER
 (with
 .B %u
 appended when absent) and then
 .BR "xdg-open %u" .
-.B cache_ttl
-is accepted and validated but list refresh is on demand/background
-rather than automatic cache expiry.
+Lists refresh on demand and in the background.
 .SS Keybindings
 Options in
 .B [keybindings]
@@ -497,6 +493,26 @@ are aliases for
 and
 .BR PGDN .
 Printable single characters are case-sensitive.
+.PP
+A few control-key aliases are unavoidable in a terminal:
+.BR C\-h ,
+.BR C\-i ,
+.BR C\-j ,
+and
+.B C\-m
+cannot be distinguished from
+.BR BACKSPACE ,
+.BR TAB ,
+and
+.B ENTER
+.RB ( C\-j
+and
+.B C\-m
+both map to
+.BR ENTER ),
+so they cannot be bound as distinct keys.  Ctrl-C normally interrupts
+miniread (exit status 130, terminal restored) rather than acting as a
+keybinding.
 .SS Macros
 Macros are defined in the
 .B [macros]

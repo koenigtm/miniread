@@ -253,7 +253,6 @@ open_read_on_next_unread = true                 # SPACE at article end advances
 
 [behaviour]
 confirm_catchup = true
-cache_ttl = 300                                 # cache freshness setting, seconds
 
 [rendering]
 text_width = 0                                  # 0 = terminal width - margins
@@ -274,13 +273,11 @@ Defaults: `[server] url = http://localhost:8080`, `timeout = 15`;
 `[reading] browser` falls back to `$BROWSER` (with `%u` appended if
 absent) then `xdg-open %u`, `sort_order = published_at`,
 `sort_direction = desc`, `entry_page_size = 100`,
-`open_read_on_next_unread = true`; `[behaviour] confirm_catchup = true`,
-`cache_ttl = 300`; `[rendering] text_width = 0`, `html_renderer` empty.
-The `[rendering] html_renderer` command receives the article HTML on
-its stdin and should print plain text on stdout.  `cache_ttl` is
-accepted and validated (default 300), but the current client refreshes
-lists on demand and in the background rather than expiring cached
-entries automatically.
+`open_read_on_next_unread = true`; `[behaviour] confirm_catchup = true`;
+`[rendering] text_width = 0`, `html_renderer` empty.  The
+`[rendering] html_renderer` command receives the article HTML on its
+stdin and should print plain text on stdout.  Lists refresh on demand
+and in the background.
 
 ### 5.1 Keybindings
 
@@ -299,6 +296,12 @@ and canonical names are uppercase (`UP`, `DOWN`, `LEFT`, `RIGHT`,
 `PGUP`/`PGDN`, and control keys are written `C-a`…`C-z` (e.g. `C-b`;
 `Ctrl-b` and `^b` are accepted too).  Printable single characters use
 themselves and are case-sensitive.
+
+A few control-key aliases are unavoidable in a terminal: `C-h`, `C-i`,
+`C-j` and `C-m` cannot be distinguished from `BACKSPACE`, `TAB` and
+`ENTER` (`C-j` and `C-m` both map to `ENTER`), so they cannot be bound
+as distinct keys.  Ctrl-C normally interrupts miniread (exit status
+130, terminal restored) rather than acting as a keybinding.
 
 ### 5.2 Macros
 

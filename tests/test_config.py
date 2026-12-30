@@ -42,7 +42,6 @@ def test_defaults_when_default_config_missing(tmp_path: Path) -> None:
     assert config.reading.entry_page_size == 100
     assert config.reading.open_read_on_next_unread is True
     assert config.behaviour.confirm_catchup is True
-    assert config.behaviour.cache_ttl == 300
     assert config.rendering.text_width == 0
     assert config.rendering.html_renderer == ""
     assert config.keybindings == {}
@@ -79,7 +78,6 @@ def test_parse_all_documented_options(tmp_path: Path) -> None:
 
         [behaviour]
         confirm_catchup = no
-        cache_ttl = 7
 
         [rendering]
         text_width = 88
@@ -107,7 +105,6 @@ def test_parse_all_documented_options(tmp_path: Path) -> None:
     assert config.reading.entry_page_size == 42
     assert config.reading.open_read_on_next_unread is False
     assert config.behaviour.confirm_catchup is False
-    assert config.behaviour.cache_ttl == 7
     assert config.rendering.text_width == 88
     assert config.rendering.html_renderer == "w3m -dump -T text/html %s"
     assert config.keybindings == {
@@ -481,8 +478,6 @@ def test_cli_empty_url_is_error(tmp_path: Path) -> None:
         ("[reading]\nsort_direction = up\n", "sort_direction"),
         ("[reading]\nopen_read_on_next_unread = perhaps\n", "boolean"),
         ("[behaviour]\nconfirm_catchup = maybe\n", "boolean"),
-        ("[behaviour]\ncache_ttl = -1\n", ">= 0"),
-        ("[behaviour]\ncache_ttl = soon\n", "integer"),
         ("[rendering]\ntext_width = wide\n", "text_width"),
         ("[rendering]\ntext_width = -1\n", ">= 0"),
         ("[keybindings]\nentrylist = o\n", "screen.action"),

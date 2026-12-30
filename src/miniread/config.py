@@ -39,7 +39,7 @@ _SECTION_KEYS: dict[str, frozenset[str]] = {
             "open_read_on_next_unread",
         }
     ),
-    "behaviour": frozenset({"confirm_catchup", "cache_ttl"}),
+    "behaviour": frozenset({"confirm_catchup"}),
     "rendering": frozenset({"text_width", "html_renderer"}),
     "keybindings": frozenset(),  # dynamic: screen.action keys
     "macros": frozenset(),  # dynamic: case-sensitive trigger key sequences
@@ -86,7 +86,6 @@ class ReadingConfig:
 @dataclass(frozen=True)
 class BehaviourConfig:
     confirm_catchup: bool = True
-    cache_ttl: int = 300
 
 
 @dataclass(frozen=True)
@@ -484,14 +483,6 @@ def load_config(
         get("behaviour", "confirm_catchup", "true"),
         where,
     )
-    cache_ttl = _parse_int(
-        "behaviour",
-        "cache_ttl",
-        get("behaviour", "cache_ttl", "300"),
-        where,
-        minimum=0,
-    )
-
     # [rendering]
     text_width = _parse_int(
         "rendering",
@@ -526,7 +517,6 @@ def load_config(
         ),
         behaviour=BehaviourConfig(
             confirm_catchup=confirm_catchup,
-            cache_ttl=cache_ttl,
         ),
         rendering=RenderingConfig(
             text_width=text_width,
