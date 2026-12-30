@@ -45,6 +45,7 @@ __all__ = [
 ]
 
 SPINNER_FRAMES = ("|", "/", "-", "\\")
+MACRO_MAX_DEPTH = 16
 
 COMMAND_DESCRIPTIONS: dict[str, str] = {
     "quit": "Quit miniread",
@@ -309,6 +310,9 @@ class App:
         self.frame: Any = None
         self._dirty = True
         self._config_keybindings = self._parse_keybindings(config.keybindings)
+        self._macros = self._parse_macros(config.macros)
+        self._macro_buffer: list[Key] = []
+        self._macro_aborted = False
 
     # -- keybindings ----------------------------------------------------
     def _screen_binding_sets(self) -> dict[str, tuple[Binding, ...]]:
@@ -345,6 +349,44 @@ class App:
             except (TypeError, ValueError) as exc:
                 raise ConfigError(f"[keybindings] {option}: {exc}") from None
             parsed.setdefault(screen, {})[action] = keys
+        return parsed
+
+    def _parse_macros(
+        self, raw: Mapping[str, Sequence[str]]
+    ) -> dict[tuple[str, ...], tuple[str, ...]]:
+        parsed: dict[tuple[str, ...], tuple[str, ...]] = {}
+        for trigger, tokens in raw.items():
+            trigger_text = str(trigger)
+            if (
+                not trigger_text
+                or not trigger_text.isprintable()
+                or any(char.isspace() for char in trigger_text)
+            ):
+                raise ConfigError(
+                    f"[macros] {trigger_text!r}: macro trigger must be a "
+                    "non-empty key sequence without whitespace"
+                )
+            try:
+                trigger_keys = tuple(
+                    normalize_key_name(char) for char in trigger_text
+                )
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(
+                    f"[macros] {trigger_text}: {exc}"
+                ) from None
+            try:
+                keys = tuple(
+                    normalize_key_name(str(token)) for token in tokens
+                )
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(
+                    f"[macros] {trigger_text}: {exc}"
+                ) from None
+            if not keys:
+                raise ConfigError(
+                    f"[macros] {trigger_text}: expected at least one key name"
+                )
+            parsed[trigger_keys] = keys
         return parsed
 
     def _effective_for(
@@ -385,6 +427,19 @@ class App:
                 (
                     screen.title or screen.name,
                     [(b.keys_text(), b.description) for b in bindings],
+                )
+            )
+        if self._macros:
+            sections.append(
+                (
+                    "Macros",
+                    [
+                        (
+                            "".join(trigger),
+                            f"Expands to {', '.join(expansion)}",
+                        )
+                        for trigger, expansion in self._macros.items()
+                    ],
                 )
             )
         return sections
@@ -965,19 +1020,32 @@ class App:
 
     # -- key dispatch ---------------------------------------------------
     def handle_key(self, key: Key | str) -> bool:
-        key = _coerce_key(key)
+        self._macro_aborted = False
+        return self._route_key(_coerce_key(key), depth=0)
+
+    def _route_key(
+        self, key: Key, *, depth: int, allow_macros: bool = True
+    ) -> bool:
         if key.name == "RESIZE":
             self.handle_resize()
             return True
         if self.prompt is not None:
+            self._macro_buffer.clear()
             self._handle_prompt_key(key)
             return True
         if self.confirm_state is not None:
+            self._macro_buffer.clear()
             self._handle_confirm_key(key)
             return True
         if self.choose_state is not None:
+            self._macro_buffer.clear()
             self._handle_choose_key(key)
             return True
+        if allow_macros and self._macros:
+            return self._handle_macro_key(key, depth)
+        return self._dispatch_key(key)
+
+    def _dispatch_key(self, key: Key) -> bool:
         global_map = self._keymap("global", GLOBAL_BINDINGS)
         action = global_map.get(key.name)
         if action is not None:
@@ -1002,6 +1070,61 @@ class App:
         screen.handle_action(action, key)
         self._dirty = True
         return True
+
+    def _handle_macro_key(self, key: Key, depth: int) -> bool:
+        if self._macro_buffer and key.name == "ESC":
+            self._macro_buffer.clear()
+            self._dirty = True
+            return True
+        candidate = tuple(k.name for k in (*self._macro_buffer, key))
+        if candidate in self._macros:
+            self._macro_buffer.clear()
+            self._execute_macro(
+                candidate, self._macros[candidate], depth=depth
+            )
+            self._dirty = True
+            return True
+        if any(
+            len(candidate) <= len(trigger) and trigger[: len(candidate)] == candidate
+            for trigger in self._macros
+        ):
+            self._macro_buffer.append(key)
+            self._dirty = True
+            return True
+        buffered = list(self._macro_buffer)
+        self._macro_buffer.clear()
+        handled = False
+        for buffered_key in buffered:
+            if not self.running:
+                break
+            handled = (
+                self._route_key(buffered_key, depth=depth, allow_macros=False)
+                or handled
+            )
+        if self.running:
+            handled = (
+                self._route_key(key, depth=depth, allow_macros=False) or handled
+            )
+        return handled
+
+    def _execute_macro(
+        self,
+        trigger: tuple[str, ...],
+        expansion: tuple[str, ...],
+        *,
+        depth: int,
+    ) -> None:
+        if depth >= MACRO_MAX_DEPTH:
+            self._macro_aborted = True
+            self.set_status(
+                f"Macro {''.join(trigger)}: expansion depth limit exceeded",
+                error=True,
+            )
+            return
+        for name in expansion:
+            if not self.running or self._macro_aborted:
+                break
+            self._route_key(_coerce_key(name), depth=depth + 1)
 
     def handle_resize(self) -> None:
         if self.term is not None and hasattr(self.term, "handle_resize"):

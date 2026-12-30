@@ -189,6 +189,29 @@ def test_help_reflects_config_overrides_at_render_time_and_narrow_resize() -> No
         cache.close()
 
 
+def test_help_lists_macros_section_with_trigger_and_expansion() -> None:
+    cache = Cache(":memory:")
+    try:
+        config = Config(macros={"gN": ["ENTER", "m"], "q": ["?", "x"]})
+        application = App(config, FakeClient(), cache)
+        application.open_feedlist()
+        application.wait_for_background(2.0)
+        application.handle_key(Key("?", "?"))
+        help_screen = application.current
+        assert isinstance(help_screen, HelpScreen)
+        application.frame = FakeFrame(cols=80)
+        application.render()
+        rows = [row.text for row in help_screen.list.items]
+        joined = "\n".join(rows)
+        assert "Macros" in rows
+        assert "gN" in joined
+        assert "Expands to ENTER, m" in joined
+        assert "q" in joined
+        assert "Expands to ?, x" in joined
+    finally:
+        cache.close()
+
+
 def test_help_command_refresh_delegates_to_parent_screen() -> None:
     cache = Cache(":memory:")
     client = FakeClient()

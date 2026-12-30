@@ -17,6 +17,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .tui.input import normalize_key_name
+
 DEFAULT_URL = "http://localhost:8080"
 DEFAULT_BROWSER = "xdg-open %u"
 
@@ -40,7 +42,20 @@ _SECTION_KEYS: dict[str, frozenset[str]] = {
     "behaviour": frozenset({"confirm_catchup", "cache_ttl"}),
     "rendering": frozenset({"text_width", "html_renderer"}),
     "keybindings": frozenset(),  # dynamic: screen.action keys
+    "macros": frozenset(),  # dynamic: case-sensitive trigger key sequences
 }
+
+
+class _CasePreservingConfigParser(configparser.ConfigParser):
+    """ConfigParser that keeps option-name case for macro triggers.
+
+    The loader normalises option names case-insensitively for every
+    section except ``[macros]``, where the trigger sequence is
+    deliberately case-sensitive (``gN`` != ``gn``).
+    """
+
+    def optionxform(self, optionstr: str) -> str:
+        return optionstr
 
 
 class ConfigError(Exception):
@@ -89,6 +104,7 @@ class Config:
     behaviour: BehaviourConfig = field(default_factory=BehaviourConfig)
     rendering: RenderingConfig = field(default_factory=RenderingConfig)
     keybindings: dict[str, list[str]] = field(default_factory=dict)
+    macros: dict[str, list[str]] = field(default_factory=dict)
     path: Path | None = None
 
 
@@ -203,20 +219,18 @@ def _parse_timeout(
 
 def _parse_keybindings(
     parser: configparser.ConfigParser,
+    option_map: Mapping[str, str],
     where: str,
 ) -> dict[str, list[str]]:
-    if not parser.has_section("keybindings"):
-        return {}
-
     bindings: dict[str, list[str]] = {}
-    for option in parser.options("keybindings"):
+    for option, original in option_map.items():
         screen, dot, action = option.partition(".")
         if not dot or not screen or not action or "." in action:
             raise ConfigError(
                 f"{where}: [keybindings] {option}: expected a name of the "
                 "form 'screen.action'"
             )
-        raw = parser.get("keybindings", option)
+        raw = parser.get("keybindings", original)
         keys = [part.strip() for part in raw.split(",") if part.strip()]
         if not keys:
             raise ConfigError(
@@ -224,6 +238,38 @@ def _parse_keybindings(
             )
         bindings[option] = keys
     return bindings
+
+
+def _parse_macros(
+    parser: configparser.ConfigParser,
+    where: str,
+) -> dict[str, list[str]]:
+    if not parser.has_section("macros"):
+        return {}
+
+    macros: dict[str, list[str]] = {}
+    for trigger in parser.options("macros"):
+        if (
+            not trigger
+            or not trigger.isprintable()
+            or any(char.isspace() for char in trigger)
+        ):
+            raise ConfigError(
+                f"{where}: [macros] {trigger!r}: macro trigger must be a "
+                "non-empty key sequence without whitespace"
+            )
+        raw = parser.get("macros", trigger)
+        tokens = [part.strip() for part in raw.split(",") if part.strip()]
+        if not tokens:
+            raise ConfigError(
+                f"{where}: [macros] {trigger}: expected at least one key name"
+            )
+        try:
+            keys = [normalize_key_name(token) for token in tokens]
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"{where}: [macros] {trigger}: {exc}") from None
+        macros[trigger] = keys
+    return macros
 
 
 def _read_token_file(
@@ -297,7 +343,7 @@ def load_config(
             warnings.warn(message, stacklevel=2)
 
     path, explicit = _resolve_config_path(config_path, env)
-    parser = configparser.ConfigParser(
+    parser = _CasePreservingConfigParser(
         interpolation=None,
         inline_comment_prefixes=("#", ";"),
         strict=True,
@@ -334,20 +380,37 @@ def load_config(
         if section not in _SECTION_KEYS:
             raise ConfigError(f"{where}: unknown section [{section}]")
 
+    # Non-macro options remain case-insensitive.  Build lower-case
+    # option-name maps pointing at the original spelling in the parser.
+    option_maps: dict[str, dict[str, str]] = {}
     for section in parser.sections():
-        if section == "keybindings":
+        if section == "macros":
+            continue
+        mapping: dict[str, str] = {}
+        for option in parser.options(section):
+            lowered = option.lower()
+            if lowered in mapping:
+                raise ConfigError(
+                    f"{where}: [{section}] duplicate option '{lowered}'"
+                )
+            mapping[lowered] = option
+        option_maps[section] = mapping
+
+    for section in parser.sections():
+        if section in ("keybindings", "macros"):
             continue
         allowed = _SECTION_KEYS[section]
-        for option in parser.options(section):
+        for option in option_maps[section]:
             if option not in allowed:
                 raise ConfigError(
                     f"{where}: [{section}] unknown option '{option}'"
                 )
 
     def get(section: str, key: str, default: str) -> str:
-        if not parser.has_section(section):
+        original = option_maps.get(section, {}).get(key.lower())
+        if original is None:
             return default
-        return parser.get(section, key, fallback=default)
+        return parser.get(section, original)
 
     # [server]
     configured_url = get("server", "url", DEFAULT_URL).strip()
@@ -440,7 +503,12 @@ def load_config(
     html_renderer = get("rendering", "html_renderer", "").strip()
 
     # [keybindings]
-    keybindings = _parse_keybindings(parser, where)
+    keybindings = _parse_keybindings(
+        parser, option_maps.get("keybindings", {}), where
+    )
+
+    # [macros]
+    macros = _parse_macros(parser, where)
 
     return Config(
         server=ServerConfig(
@@ -465,5 +533,6 @@ def load_config(
             html_renderer=html_renderer,
         ),
         keybindings=keybindings,
+        macros=macros,
         path=loaded_path,
     )

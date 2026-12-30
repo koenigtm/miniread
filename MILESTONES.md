@@ -438,24 +438,32 @@ feeds IDs, 602 unread).  Design decisions:
 
 ## M9 — Polish, scripting, docs
 
-- [ ] Keybinding redefinition in config + macro support
+- [x] Keybinding redefinition in config + macro support
       (e.g. `[keybindings] entrylist.open = o, RET` and
       `[macros] gN = ENTER, m`)
-- [ ] `:source FILE` Python hook and scripted session commands
-- [ ] Theming: curses colour pairs for flags, errors, headers;
+- [x] `:source FILE` Python hook and scripted session commands
+- [x] Theming: curses colour pairs for flags, errors, headers;
       light/dark defaults; respect `NO_COLOR`
-- [ ] Performance pass: startup < 200 ms warm, entry list repaints
+- [x] Performance pass: startup < 200 ms warm, entry list repaints
       < 30 ms for 1000 entries
-- [ ] Crash safety: every fatal path restores the terminal (curses
+- [x] Crash safety: every fatal path restores the terminal (curses
       teardown) and prints the error
-- [ ] MANUAL.md and README.md updated to match the implementation;
+- [x] MANUAL.md and README.md updated to match the implementation;
       man page `miniread.1` generated from MANUAL
-- [ ] Full test suite green (`pytest`); integration tests re-run
+- [x] Full test suite green (`pytest`); integration tests re-run
       against live server
 
-**Checkpoint 9 (release 0.1):** a new user can install the deps,
-configure one token, read feeds, star, search and catch up —
-following only MANUAL.md.
+**Checkpoint 9 (done, 2026-12-30):** release 0.1.  Full suite with
+the gated live integration tests enabled: **371 passed** against
+`http://eber/miniflux` (local suite without env: 367 passed, 4
+skipped).  Warm CLI startup measured ~132 ms median (target < 200 ms),
+formatting 1,000 entry rows ~10 ms after the ASCII fast-path pass
+(target < 30 ms), and visible-list repaint ~0.18 ms.  The pty suite now
+includes macro dispatch from an INI config through the live help
+screen and a fatal-error path proving terminal restore (`1049l`),
+cursor restore and one-line diagnostic without a traceback.  Docs and
+the `miniread.1` man page were updated to match the implementation and
+validated with `groff -man -Tutf8 -ww` and `man -l`.
 
 ## M10 — Post-0.1 candidates (open, unordered)
 
@@ -481,7 +489,7 @@ following only MANUAL.md.
 | M6 entry list         | done        | done        |
 | M7 article view       | done        | done        |
 | M8 feed management    | done        | done        |
-| M9 polish + release   | open        | — |
+| M9 polish + release   | done        | done        |
 | M10 post-0.1          | open        | — |
 
 Ordering rationale: M1–M3 give a testable, headless data plane;
@@ -967,3 +975,33 @@ parallel once M0 lands.
     README/man-page updates, and re-run the gated live integration
     suite; `feedlist.*` overrides and M8 action bindings already flow
     through the existing live keymap/help validation.
+
+- **M9 polish, macros, docs (2026-12-30):**
+  - **Macros:** config gained `[macros]` with case-sensitive per-character
+    trigger sequences (`gN` means `g` then `N`) and comma-separated
+    expansion key names validated through `normalize_key_name`; other
+    sections remain case-insensitive via a case-preserving parser plus
+    normalised option maps.  `App` buffers trigger prefixes, prioritises
+    exact macro matches over normal bindings, replays buffered keys on
+    prefix mismatch, lets `ESC` cancel a pending prefix, bypasses macros
+    while prompts/confirmations/pickers are active, and guards recursive
+    expansion at depth 16.  The live help screen lists a `Macros` section.
+  - **Performance:** `char_width`/`display_width`/`sanitize_text` gained
+    ASCII fast paths; 1,000-row formatting dropped from ~85 ms to ~10 ms
+    and warm CLI startup measured ~132 ms median.
+  - **Crash safety:** added pty coverage for an injected fatal screen
+    exception (exit 1, one-line `miniread:` diagnostic, no traceback,
+    alternate-screen and cursor restoration) alongside existing Terminal
+    teardown tests.
+  - **PTY robustness:** the pty test helper now reconstructs the visible
+    VT/xterm screen from curses diff output (`_TerminalScreen`,
+    `screen_text`, `wait_for_screen[_since]`); the OPML export test waits
+    on the reconstructed screen so it no longer depends on contiguous raw
+    diff bytes.
+  - **Docs:** README/MANUAL updated to the implemented 0.1 behaviour;
+    added validated roff man page `miniread.1`; pyproject classifier moved
+    to beta.
+  - **Live verification:** `tests/test_integration.py` 4/4 against
+    `http://eber/miniflux` (read-only API surface, read/star mutation with
+    restore, cache rebuild matching server counters).  Full local pty and
+    unit suite passed.

@@ -1,0 +1,643 @@
+.TH MINIREAD 1 "December 2026" "miniread 0.1.0" "User Commands"
+.SH NAME
+miniread \- console client for the Miniflux feed reader
+.SH SYNOPSIS
+.B miniread
+[\fIoptions\fR]
+.SH DESCRIPTION
+.B miniread
+is a keyboard-driven console client for the Miniflux feed server,
+modelled after slrn, mutt and newsboat.  It uses a three-screen model:
+the feed list (group buffer), the entry list (article list) and the
+article pager, plus a live help screen and a
+.B :
+command prompt.
+.PP
+Miniflux owns the authoritative read/unread and starred state, feeds
+and categories.  A disposable local SQLite cache makes list screens
+fast and allows read-only browsing when the server is unreachable;
+mutations are written through and queued for retry when offline.
+.PP
+This manual page is derived from the full user manual in
+.IR MANUAL.md .
+.SH OPTIONS
+.TP
+.BR \-u ", " \-\-url " " \fIURL\fR
+Miniflux base URL (overrides the configuration file).  A sub-path
+deployment such as
+.B http://host/miniflux
+is supported.
+.TP
+.BR \-t ", " \-\-token " " \fITOKEN\fR
+API token (overrides the configuration file).  Avoid passing tokens on
+the command line where shell history or process listings may reveal
+them.
+.TP
+.BR \-c ", " \-\-config " " \fIFILE\fR
+Use an alternative configuration file.  A missing explicitly named
+file is an error.
+.TP
+.B \-\-rebuild\-cache
+Wipe and refill the local cache from the server, print the number of
+categories, feeds and entries loaded, then exit.  Requires an API token
+and a reachable server.
+.TP
+.B \-\-dump\-url
+Print the resolved server URL and exit (works without a token).
+.TP
+.BR \-v ", " \-\-version
+Print the version and exit.
+.TP
+.BR \-h ", " \-\-help
+Print usage and exit.
+.SH STARTUP AND EXIT STATUS
+A normal interactive invocation requires an API token and a terminal
+(standard input and output must be a TTY).  The feed list opens
+immediately with cached data when available, marked
+.I (cached)
+in the header, while the server load runs in the background with a
+progress indicator on the status line.
+.PP
+If the initial connection fails, an error box offers to continue from
+the local cache
+.RB ( y )
+or quit
+.RB ( n ).
+.PP
+Exit status is 0 on normal exit, 2 for configuration, token, non-TTY or
+cache-rebuild errors (with a one-line
+.B miniread:
+diagnostic on stderr), 1 for fatal runtime errors after the terminal
+has been restored, and 130 on keyboard interrupt.
+.SH SCREENS
+Every screen has single-key commands and the global keys:
+.TP
+.B Q
+Quit from anywhere.
+.TP
+.B q
+Leave the current screen (one level back); at the feed list, quit.
+.TP
+.B ?
+Show the live help screen for the current screen.
+.TP
+.B :
+Open the command prompt.
+.SS Feed list (group buffer)
+Categories are listed in title order with their feeds indented below.
+Each line shows unread counts and the last refresh age
+.RB ( now ,
+.IR Xm ,
+.IR Xh ,
+.IR Xd )
+or a parsing-error indicator such as
+.BR "[feed error]" .
+.TP
+.BR j ", " k ", up/down arrows
+Move up/down.
+.TP
+.B ENTER
+Open the selected feed's entry list.
+.TP
+.B n
+Jump to the next feed with unread entries (wraps).
+.TP
+.B R
+Refresh all feeds in the background.
+.TP
+.B r
+Refresh the selected feed in the background.
+.TP
+.B c
+Catch up (mark read) the selected feed, or a category when the cursor
+is on a category row.
+.TP
+.B C
+Catch up all feeds.
+.TP
+.BR 1 "\-" 9
+Jump to the n-th category in sorted order.
+.TP
+.B /
+Search across all entries; opens an entry list of results.
+.TP
+.B a
+Add a feed: prompts for a URL, discovers subscriptions on the server,
+offers a picker when discovery finds several, and asks for an optional
+category (existing title, new category, or empty for the server
+default).
+.TP
+.B A
+Create a new category.
+.TP
+.B e
+Edit the selected feed's title/category on the server; on a category
+row, rename the category.
+.TP
+.B D
+Delete the selected feed (always asks for confirmation); on a category
+row, delete the category only when it has no feeds (Miniflux would
+otherwise cascade-delete the feeds).
+.TP
+.B x
+Export all feeds as OPML to a file (prompt defaults to
+.IR ~/miniread.opml ).
+.TP
+.B g
+Reload the feed list from the server.
+.SS Entry list (article list)
+One line per entry shows a flag, feed title, date and title.  Flags are
+.B N
+(unread),
+.B *
+(starred), and
+.B \-
+(read);
+.B d
+marks read and marked in the current session.
+.TP
+.BR j ", " k ", up/down arrows
+Move up/down.
+.TP
+.BR PgDn ", " SPACE ", " f
+Page down; at the end of the loaded entries, request the next page.
+.TP
+.BR PgUp ", " C\-b
+Page up.
+.TP
+.BR HOME ", " END
+Top / bottom.
+.TP
+.B ENTER
+Open the article in the pager and mark it read.
+.TP
+.BR m ", " r
+Toggle read/unread.
+.TP
+.B d
+Mark read and move down (slrn-style catch-up).
+.TP
+.BR b ", " *
+Toggle starred.
+.TP
+.BR n ", " p
+Next / previous unread entry.
+.TP
+.BR N ", " P
+Next / previous feed with unread entries.
+.TP
+.B TAB
+Toggle the view between unread only and all entries.
+.TP
+.B s
+Toggle the view between all and starred only.
+.TP
+.B o
+Cycle sort order:
+.BR published_at ,
+.BR updated_at ,
+.BR title ,
+.BR unread .
+.TP
+.B S
+Reverse sort direction.
+.TP
+.B /
+Search within the current view (server-side, with local cache
+fallback).
+.TP
+.B R
+Refresh this feed and reload the list.
+.TP
+.B c
+Catch up all entries in the current view.
+.TP
+.B G
+Fetch full content for the cursor entry using the server-side scraper.
+.TP
+.B v
+Open the selected entry's URL in the external browser (detached).
+.TP
+.B w
+Save the entry to the server-side integration.
+.PP
+The user-facing sort name
+.B updated_at
+maps to the Miniflux server order parameter
+.BR changed_at ;
+.BR :sort
+also accepts
+.B changed_at
+as an alias.  The
+.B unread
+order is local-only: pages are fetched by
+.B published_at
+and sorted unread-first locally.
+.SS Article view (pager)
+The article body is rendered as plain text.  Links appear as numbered
+.BR [n]
+markers with a numbered footer, and images as
+.BR "[image: alt]" .
+The built-in renderer (based on the standard-library
+.B html.parser
+module) handles paragraphs, lists, blockquotes, tables, preformatted
+blocks and malformed HTML.  An optional external renderer configured in
+.RB [ "rendering" ]
+.I html_renderer
+receives the HTML on stdin and prints plain text; failures fall back to
+the built-in renderer with a warning.
+.TP
+.BR SPACE ", " f ", " PgDn
+Page down; at the end of the article, advance to the next unread entry
+when
+.B open_read_on_next_unread
+is true.
+.TP
+.BR PgUp ", " C\-b
+Page up.
+.TP
+.BR j ", " k
+Scroll one line up/down.
+.TP
+.BR g ", " G ", " HOME ", " END
+Top / bottom of article.
+.TP
+.BR n ", " p
+Next / previous entry in the parent list.
+.TP
+.B m
+Toggle read/unread.
+.TP
+.B b
+Toggle starred.
+.TP
+.BR 1 "\-" 9
+Select link n; the status line shows its URL and the pager jumps to its
+in-text marker.
+.TP
+.B v
+Open the current link in the browser, or the entry URL if no link is
+selected.
+.TP
+.B r
+Re-fetch full content from the original site in the background and
+re-render it.  The fetched content is cached without changing the
+server's entry content.
+.TP
+.BR q ", " BACKSPACE
+Back to the entry list.
+.SS Help screen
+.B ?
+lists the keybindings in effect for the current screen (plus global
+keys), generated from the live keymap including
+.RB [ "keybindings" ]
+overrides and
+.RB [ "macros" ].
+Scroll with
+.BR j / k ,
+arrows,
+.BR PgUp / PgDn / SPACE ,
+.BR g / G ,
+or
+.BR HOME / END ;
+.B q
+closes the help screen.
+.SH SYNCHRONISATION AND OFFLINE BEHAVIOUR
+Read/unread and starred changes update the server immediately (batched
+where possible, such as a single
+.I PUT /v1/entries
+for catch-up) and update the cache optimistically so the UI never waits
+for a round trip.  Failures are reported on the status line and the row
+reverts.
+.PP
+When the server is unreachable, cached content remains browsable
+read-only and mutations are queued as pending writes.  A later
+successful sync flushes the queue: status writes replay through
+.IR PUT " /v1/entries" ;
+starred writes fetch the entry and toggle the bookmark only when the
+server state differs.  Successfully synced rows are pruned.
+.SH COMMAND PROMPT
+.B :
+opens a line editor with history (up/down), command-name tab
+completion and
+.BR shlex
+quoting.  Commands:
+.TP
+.B :quit
+Quit miniread.
+.TP
+.B :help
+Open the help screen.
+.TP
+.BI :refresh " [feed]"
+Refresh all feeds, or the named feed.
+.TP
+.BI :catchup " [all|feed|category|NAME|ID]"
+Mark the current view, a feed, a category, or all entries as read.
+.TP
+.BI :search " [TEXT]"
+Server-side full-text search; prompts for text when omitted.
+.TP
+.BI :sort " ORDER [DIR]"
+Set sort order and direction, for example
+.BR ":sort updated_at desc" .
+Orders are
+.BR published_at ,
+.BR updated_at
+(alias
+.BR changed_at ),
+.BR title ,
+and
+.BR unread ;
+directions are
+.B asc
+or
+.BR desc .
+.TP
+.B :save\-entry
+Save the current entry to the server-side integration.
+.TP
+.BI :browser " CMD"
+Show or change the browser command for this session.
+.TP
+.BI :source " FILE"
+Evaluate a Python file in a namespace containing
+.BR app ,
+.B state
+(alias for
+.BR app ),
+.BR config ,
+.B client
+and
+.BR cache .
+Missing files, syntax errors and runtime errors appear as one-line
+status errors rather than crashing the UI.
+.SH CONFIGURATION
+Configuration is read from, in order of precedence:
+.BR \-c / \-\-config ,
+.BR $MINIREAD_CONFIG ,
+.BR $XDG_CONFIG_HOME/miniread/config.ini ,
+then
+.IR ~/.config/miniread/config.ini .
+It is a plain INI file parsed with
+.B configparser
+using
+.B interpolation=None
+(so
+.B %u
+is literal) and inline
+.B #
+and
+.B ;
+comments.  Unknown sections or options and invalid types are rejected
+at startup with exit status 2.
+.PP
+The API token may be set inline with
+.B [server] api_token
+or read from
+.B [server] api_token_from_file
+(a mode other than 0600 produces a warning).  Tokens are generated in
+the Miniflux web UI under Settings \(-> API keys.
+.SS Example
+.nf
+.RS
+[server]
+url = https://miniflux.example.com
+api_token_from_file = ~/.config/miniread/token
+timeout = 15
+
+[reading]
+browser = xdg-open %u
+sort_order = published_at
+sort_direction = desc
+entry_page_size = 100
+open_read_on_next_unread = true
+
+[behaviour]
+confirm_catchup = true
+cache_ttl = 300
+
+[rendering]
+text_width = 0
+html_renderer =
+
+[keybindings]
+entrylist.open = o, RET
+feedlist.refresh = R
+
+[macros]
+gN = ENTER, m
+.RE
+.fi
+.PP
+Booleans accept
+.BR true / false ,
+.BR yes / no ,
+.BR on / off ,
+and
+.BR 1 / 0 .
+Defaults include
+.B http://localhost:8080
+for the server URL, 15 seconds timeout,
+.B published_at
+descending sort, page size 100,
+.B confirm_catchup=true
+and
+.B cache_ttl=300 .
+The browser command falls back to
+.B $BROWSER
+(with
+.B %u
+appended when absent) and then
+.BR "xdg-open %u" .
+.B cache_ttl
+is accepted and validated but list refresh is on demand/background
+rather than automatic cache expiry.
+.SS Keybindings
+Options in
+.B [keybindings]
+have the form
+.IR screen.action " = " key1 ", " key2 .
+The first key is the primary binding.  Screens are
+.BR global ,
+.BR feedlist ,
+.BR entrylist ,
+.B article
+and
+.BR help .
+Action names are the identifiers shown in the help screen.
+.PP
+Key names are normalised: multi-character names are case-insensitive
+and canonical names are uppercase
+.RB ( UP ,
+.BR DOWN ,
+.BR PGUP ,
+.BR PGDN ,
+.BR HOME ,
+.BR END ,
+.BR BACKSPACE ,
+.BR TAB ,
+.BR BTAB ,
+.BR ENTER ,
+.BR ESC ,
+.BR SPACE ,
+.BR F1 "\-" F12 ,
+and control keys
+.BR C\-a " ... " C\-z ).
+.B RET
+and
+.B RETURN
+are aliases for
+.BR ENTER ;
+.B PgUp
+and
+.B PgDn
+are aliases for
+.B PGUP
+and
+.BR PGDN .
+Printable single characters are case-sensitive.
+.SS Macros
+Macros are defined in the
+.B [macros]
+section.  Each option name is a case-sensitive, per-character key
+sequence (the trigger), and the value is a comma-separated list of key
+names to send in order:
+.nf
+.RS
+[macros]
+gN = ENTER, m
+.RE
+.fi
+Typing
+.B g
+then
+.B N
+executes
+.B ENTER
+followed by
+.BR m .
+The trigger is case-sensitive character by character
+.RB ( gN
+and
+.B GN
+are different macros), and expansion key names follow the same
+normalisation as keybindings.  Macros appear in the live help screen
+alongside keybindings.
+.SS Environment
+.TP
+.B MINIREAD_CONFIG
+Alternative configuration file path.
+.TP
+.B XDG_CONFIG_HOME
+Base for the default configuration directory
+.RB ( miniread/config.ini ).
+.TP
+.B XDG_CACHE_HOME
+Base for the cache directory
+.RB ( miniread/cache.db );
+defaults to
+.IR ~/.cache .
+.TP
+.B BROWSER
+Fallback browser command when
+.B [reading] browser
+is unset.
+.TP
+.B NO_COLOR
+A non-empty value disables curses colour pairs.
+.SH CACHE
+The SQLite cache (WAL mode) lives at
+.I $XDG_CACHE_HOME/miniread/cache.db
+or
+.I ~/.cache/miniread/cache.db
+when
+.B XDG_CACHE_HOME
+is unset.  It stores categories, feeds, entry metadata and HTML
+content, rendered/scraped content, and pending writes.  It never
+contains credentials, is safe to delete at any time, and
+.B miniread \-\-rebuild\-cache
+recreates it from the API.
+.PP
+Schema migrations are not performed: the schema version is stored in
+the database (currently version 1), and outdated or corrupt cache files
+are dropped and recreated automatically.
+.SH TROUBLESHOOTING
+.TP
+.B connection refused
+Check
+.B [server] url
+and remember sub-path deployments such as
+.BR http://host/miniflux .
+.TP
+.B 401 Unauthorized
+Regenerate the API token in the Miniflux web UI and check
+.BR api_token_from_file .
+.TP
+.B no API token configured
+Set
+.B [server] api_token
+or
+.BR api_token_from_file ,
+or pass
+.BR \-\-token .
+.TP
+.B unknown section / unknown option
+Check spelling against the configuration reference; the diagnostic
+names the offending section and option.
+.TP
+.B standard input/output is not a terminal
+Run miniread in an interactive terminal, not through a pipe.
+.TP
+.B garbled display
+The terminal may lack the terminfo entry;
+.B TERM=xterm\-256color
+may help, and
+.B NO_COLOR=1
+disables colours.
+.TP
+.B stale list
+Press
+.B R
+to force a refresh, or
+.B g
+to reload the feed list.
+.TP
+.B external renderer missing output
+Check
+.BR [rendering] " " html_renderer ;
+failures fall back to the built-in renderer with a warning.
+.TP
+.B feed shows a parsing-error badge
+This is a server-side feed problem; inspect the feed in the Miniflux
+web UI.
+.TP
+.B wrong cached data after upgrade
+Run
+.B miniread \-\-rebuild\-cache
+(schema changes recreate the cache automatically).
+.SH TESTING
+The pytest suite covers configuration, CLI, HTTP/API, cache, rendering,
+the curses terminal layer, screens, keybindings and macros, and the
+application shell.  Local PTY tests drive the real curses UI against an
+in-process fixture server.  Live integration tests are skipped unless
+.B MINIREAD_TEST_URL
+and
+.B MINIREAD_TEST_TOKEN
+are set; they restore any state they mutate.
+.SH SEE ALSO
+.BR miniflux (1),
+.IR MANUAL.md ,
+.IR README.md ,
+.IR MILESTONES.md .
+.SH BUGS
+Report bugs with the miniread version
+.RB ( \-v ),
+the Miniflux server version, the terminal type
+.RB ( "echo $TERM" )
+and steps to reproduce.  Never include the API token.
+.PP
+This code is 100 percent AI-generated and has no copyright holder and
+no license text; see
+.I README.md
+for details.

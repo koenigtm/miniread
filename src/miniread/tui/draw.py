@@ -47,6 +47,8 @@ def char_width(char: str) -> int:
     code = ord(char)
     if code < 32 or code == 127:
         return 0
+    if code < 127:
+        return 1
     category = unicodedata.category(char)
     if category in ("Cc", "Cf", "Mn", "Me"):
         return 0
@@ -60,6 +62,8 @@ def char_width(char: str) -> int:
 def display_width(text: str) -> int:
     """Return the number of terminal cells *text* occupies."""
 
+    if text.isascii() and text.isprintable():
+        return len(text)
     return sum(char_width(char) for char in text)
 
 
@@ -67,6 +71,8 @@ def sanitize_text(text: object) -> str:
     """Replace control characters (newlines, tabs, ...) with spaces."""
 
     value = str(text)
+    if value.isascii() and value.isprintable():
+        return value
     return "".join(
         " " if (ord(char) < 32 or ord(char) == 127) else char for char in value
     )

@@ -20,6 +20,7 @@ import sys
 import termios
 import threading
 import time
+import unicodedata
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,6 +45,408 @@ def strip_terminal(data: str) -> str:
     text = text.replace("\r", "\n")
     text = "".join(ch for ch in text if ch == "\n" or ch == "\t" or ord(ch) >= 32)
     return text
+
+
+_ACS_REPLACEMENTS = {
+    "q": "─",
+    "x": "│",
+    "l": "┌",
+    "k": "┐",
+    "m": "└",
+    "j": "┘",
+    "t": "├",
+    "u": "┤",
+    "v": "┴",
+    "w": "┬",
+    "n": "┼",
+    "0": "█",
+    "a": "▒",
+    "f": "°",
+    "g": "±",
+    "~": "·",
+}
+
+
+def _cell_width(ch: str) -> int:
+    if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    return 1
+
+
+class _TerminalScreen:
+    """Small VT/xterm screen model sufficient to replay curses output.
+
+    Curses optimises redraws into cursor-addressed cell diffs, so stripping
+    escape sequences from a raw byte stream does not preserve what is actually
+    visible.  Replaying the stream into a character grid reconstructs the
+    screen rows that the user sees.
+    """
+
+    def __init__(self, rows: int, cols: int) -> None:
+        self.rows = rows
+        self.cols = cols
+        self.grid = [[" "] * cols for _ in range(rows)]
+        self.row = 0
+        self.col = 0
+        self.scroll_top = 0
+        self.scroll_bottom = rows - 1
+        self.autowrap = True
+        self.wrap_pending = False
+        self._saved_cursor = (0, 0)
+        self._main_grid: list[list[str]] | None = None
+        self._main_cursor = (0, 0)
+        self._g0_line_drawing = False
+        self._g1_line_drawing = False
+        self._shift_out = False
+
+    def text(self) -> str:
+        return "\n".join("".join(row).rstrip() for row in self.grid)
+
+    def feed(self, data: str) -> None:
+        i = 0
+        n = len(data)
+        while i < n:
+            ch = data[i]
+            if ch == "\x1b":
+                if i + 1 >= n:
+                    break
+                nxt = data[i + 1]
+                if nxt == "[":
+                    j = i + 2
+                    while j < n and not ("@" <= data[j] <= "~"):
+                        j += 1
+                    if j >= n:
+                        break
+                    self._handle_csi(data[i + 2 : j], data[j])
+                    i = j + 1
+                    continue
+                if nxt == "]":
+                    j = i + 2
+                    while j < n:
+                        if data[j] == "\x07":
+                            j += 1
+                            break
+                        if (
+                            data[j] == "\x1b"
+                            and j + 1 < n
+                            and data[j + 1] == "\\"
+                        ):
+                            j += 2
+                            break
+                        j += 1
+                    i = j
+                    continue
+                if nxt in "()*+":
+                    if i + 2 >= n:
+                        break
+                    designator = data[i + 2]
+                    if nxt == "(":
+                        self._g0_line_drawing = designator == "0"
+                    elif nxt == ")":
+                        self._g1_line_drawing = designator == "0"
+                    i += 3
+                    continue
+                if nxt in "=>":
+                    i += 2
+                    continue
+                if nxt == "M":
+                    self._reverse_index()
+                    i += 2
+                    continue
+                if nxt == "D":
+                    self._index()
+                    i += 2
+                    continue
+                if nxt == "E":
+                    self.col = 0
+                    self._index()
+                    i += 2
+                    continue
+                if nxt == "7":
+                    self._saved_cursor = (self.row, self.col)
+                    i += 2
+                    continue
+                if nxt == "8":
+                    self.row, self.col = self._saved_cursor
+                    self.wrap_pending = False
+                    i += 2
+                    continue
+                i += 2
+                continue
+            if ch == "\r":
+                self.col = 0
+                self.wrap_pending = False
+                i += 1
+                continue
+            if ch == "\n":
+                self._index()
+                self.wrap_pending = False
+                i += 1
+                continue
+            if ch == "\b":
+                self.col = max(0, self.col - 1)
+                self.wrap_pending = False
+                i += 1
+                continue
+            if ch == "\t":
+                self.col = min(self.cols - 1, (self.col // 8 + 1) * 8)
+                self.wrap_pending = False
+                i += 1
+                continue
+            if ch == "\x0e":
+                self._shift_out = True
+                i += 1
+                continue
+            if ch == "\x0f":
+                self._shift_out = False
+                i += 1
+                continue
+            if ord(ch) < 32:
+                i += 1
+                continue
+            if self.wrap_pending and self.autowrap:
+                self.col = 0
+                self._index()
+            self.wrap_pending = False
+            width = _cell_width(ch)
+            if width == 0:
+                prev = self.col - 1 if self.col > 0 else self.cols - 1
+                if self.grid[self.row][prev].strip():
+                    self.grid[self.row][prev] += ch
+                i += 1
+                continue
+            if width == 2 and self.col == self.cols - 1:
+                if self.autowrap:
+                    self.col = 0
+                    self._index()
+            if self._active_line_drawing():
+                ch = _ACS_REPLACEMENTS.get(ch, ch)
+            self.grid[self.row][self.col] = ch
+            if width == 2 and self.col + 1 < self.cols:
+                self.grid[self.row][self.col + 1] = " "
+            if self.col + width >= self.cols:
+                self.col = self.cols - 1
+                self.wrap_pending = self.autowrap
+            else:
+                self.col += width
+            i += 1
+
+    def _active_line_drawing(self) -> bool:
+        if self._shift_out:
+            return self._g1_line_drawing
+        return self._g0_line_drawing
+
+    def _index(self) -> None:
+        if self.row == self.scroll_bottom:
+            self._scroll_up(1)
+        elif self.row < self.rows - 1:
+            self.row += 1
+
+    def _reverse_index(self) -> None:
+        if self.row == self.scroll_top:
+            self._scroll_down(1)
+        elif self.row > 0:
+            self.row -= 1
+
+    def _scroll_up(self, count: int) -> None:
+        top, bottom = self.scroll_top, self.scroll_bottom
+        count = max(1, min(count, bottom - top + 1))
+        for _ in range(count):
+            self.grid.pop(top)
+            self.grid.insert(bottom, [" "] * self.cols)
+
+    def _scroll_down(self, count: int) -> None:
+        top, bottom = self.scroll_top, self.scroll_bottom
+        count = max(1, min(count, bottom - top + 1))
+        for _ in range(count):
+            self.grid.pop(bottom)
+            self.grid.insert(top, [" "] * self.cols)
+
+    def _enter_alt_screen(self) -> None:
+        if self._main_grid is None:
+            self._main_grid = [row[:] for row in self.grid]
+            self._main_cursor = (self.row, self.col)
+        self.grid = [[" "] * self.cols for _ in range(self.rows)]
+        self.row = self.col = 0
+        self.scroll_top = 0
+        self.scroll_bottom = self.rows - 1
+        self.wrap_pending = False
+
+    def _leave_alt_screen(self) -> None:
+        if self._main_grid is not None:
+            self.grid = self._main_grid
+            self.row, self.col = self._main_cursor
+            self._main_grid = None
+        else:
+            self.grid = [[" "] * self.cols for _ in range(self.rows)]
+            self.row = self.col = 0
+        self.scroll_top = 0
+        self.scroll_bottom = self.rows - 1
+        self.wrap_pending = False
+
+    def _handle_csi(self, params: str, final: str) -> None:
+        private = ""
+        if params and params[0] in "?><!>":
+            private = params[0]
+            params = params[1:]
+        nums: list[int] = []
+        if params:
+            for part in params.split(";"):
+                part = part.strip()
+                nums.append(int(part) if part.isdigit() else 0)
+
+        def arg(index: int, default: int) -> int:
+            if index < len(nums) and nums[index] != 0:
+                return nums[index]
+            return default
+
+        if final in ("h", "l"):
+            if private == "?":
+                if final == "h":
+                    for num in nums:
+                        if num == 7:
+                            self.autowrap = True
+                        elif num in (47, 1047, 1049):
+                            self._enter_alt_screen()
+                else:
+                    for num in nums:
+                        if num == 7:
+                            self.autowrap = False
+                        elif num in (47, 1047, 1049):
+                            self._leave_alt_screen()
+            return
+        if final == "m":
+            return
+        if final == "A":
+            self.row = max(0, self.row - arg(0, 1))
+            self.wrap_pending = False
+            return
+        if final == "B":
+            self.row = min(self.rows - 1, self.row + arg(0, 1))
+            self.wrap_pending = False
+            return
+        if final == "C":
+            self.col = min(self.cols - 1, self.col + arg(0, 1))
+            self.wrap_pending = False
+            return
+        if final == "D":
+            self.col = max(0, self.col - arg(0, 1))
+            self.wrap_pending = False
+            return
+        if final == "E":
+            self.row = min(self.rows - 1, self.row + arg(0, 1))
+            self.col = 0
+            self.wrap_pending = False
+            return
+        if final == "F":
+            self.row = max(0, self.row - arg(0, 1))
+            self.col = 0
+            self.wrap_pending = False
+            return
+        if final == "G":
+            self.col = max(0, min(self.cols - 1, arg(0, 1) - 1))
+            self.wrap_pending = False
+            return
+        if final == "d":
+            self.row = max(0, min(self.rows - 1, arg(0, 1) - 1))
+            self.wrap_pending = False
+            return
+        if final == "e":
+            self.row = min(self.rows - 1, self.row + arg(0, 1))
+            self.wrap_pending = False
+            return
+        if final in ("H", "f"):
+            self.row = max(0, min(self.rows - 1, arg(0, 1) - 1))
+            self.col = max(0, min(self.cols - 1, arg(1, 1) - 1))
+            self.wrap_pending = False
+            return
+        if final == "J":
+            mode = nums[0] if nums else 0
+            if mode == 0:
+                for c in range(self.col, self.cols):
+                    self.grid[self.row][c] = " "
+                for r in range(self.row + 1, self.rows):
+                    self.grid[r] = [" "] * self.cols
+            elif mode == 1:
+                for c in range(0, self.col + 1):
+                    self.grid[self.row][c] = " "
+                for r in range(0, self.row):
+                    self.grid[r] = [" "] * self.cols
+            else:
+                for r in range(self.rows):
+                    self.grid[r] = [" "] * self.cols
+            self.wrap_pending = False
+            return
+        if final == "K":
+            mode = nums[0] if nums else 0
+            if mode == 0:
+                start, end = self.col, self.cols
+            elif mode == 1:
+                start, end = 0, self.col + 1
+            else:
+                start, end = 0, self.cols
+            for c in range(start, end):
+                self.grid[self.row][c] = " "
+            self.wrap_pending = False
+            return
+        if final == "L":
+            if self.scroll_top <= self.row <= self.scroll_bottom:
+                count = max(1, min(arg(0, 1), self.scroll_bottom - self.row + 1))
+                for _ in range(count):
+                    self.grid.pop(self.scroll_bottom)
+                    self.grid.insert(self.row, [" "] * self.cols)
+            self.wrap_pending = False
+            return
+        if final == "M":
+            if self.scroll_top <= self.row <= self.scroll_bottom:
+                count = max(1, min(arg(0, 1), self.scroll_bottom - self.row + 1))
+                for _ in range(count):
+                    self.grid.pop(self.row)
+                    self.grid.insert(self.scroll_bottom, [" "] * self.cols)
+            self.wrap_pending = False
+            return
+        if final == "@":
+            count = max(1, min(arg(0, 1), self.cols - self.col))
+            line = self.grid[self.row]
+            line[self.col : self.col] = [" "] * count
+            del line[self.cols :]
+            return
+        if final == "P":
+            count = max(1, min(arg(0, 1), self.cols - self.col))
+            line = self.grid[self.row]
+            del line[self.col : self.col + count]
+            line.extend([" "] * count)
+            return
+        if final == "X":
+            count = max(1, min(arg(0, 1), self.cols - self.col))
+            for c in range(self.col, self.col + count):
+                self.grid[self.row][c] = " "
+            return
+        if final == "S":
+            self._scroll_up(arg(0, 1))
+            return
+        if final == "T":
+            self._scroll_down(arg(0, 1))
+            return
+        if final == "r":
+            top = arg(0, 1) - 1
+            bottom = arg(1, self.rows) - 1
+            if 0 <= top < bottom < self.rows:
+                self.scroll_top = top
+                self.scroll_bottom = bottom
+                self.row = 0
+                self.col = 0
+                self.wrap_pending = False
+            return
+        if final == "s":
+            self._saved_cursor = (self.row, self.col)
+            return
+        if final == "u":
+            self.row, self.col = self._saved_cursor
+            self.wrap_pending = False
+            return
 
 
 class FakeServer:
@@ -613,12 +1016,16 @@ class FakeServer:
 class PtyProcess:
     def __init__(self, args: list[str], env: dict[str, str]) -> None:
         self.master, slave = pty.openpty()
+        self.rows = 24
+        self.cols = 100
         fcntl.ioctl(
             slave,
             termios.TIOCSWINSZ,
-            struct.pack("HHHH", 24, 100, 0, 0),
+            struct.pack("HHHH", self.rows, self.cols, 0, 0),
         )
         self.raw = bytearray()
+        self._screen_cache: _TerminalScreen | None = None
+        self._screen_cache_len = -1
         self.proc = subprocess.Popen(
             args,
             stdin=slave,
@@ -633,6 +1040,23 @@ class PtyProcess:
     @property
     def text(self) -> str:
         return strip_terminal(self.raw.decode("utf-8", errors="replace"))
+
+    def screen_at(self, offset: int) -> str:
+        screen = _TerminalScreen(self.rows, self.cols)
+        screen.feed(bytes(self.raw[:offset]).decode("utf-8", errors="replace"))
+        return screen.text()
+
+    @property
+    def screen_text(self) -> str:
+        if (
+            self._screen_cache is None
+            or self._screen_cache_len != len(self.raw)
+        ):
+            screen = _TerminalScreen(self.rows, self.cols)
+            screen.feed(bytes(self.raw).decode("utf-8", errors="replace"))
+            self._screen_cache = screen
+            self._screen_cache_len = len(self.raw)
+        return self._screen_cache.text()
 
     def read_once(self, timeout: float = 0.05) -> bool:
         ready, _, _ = select.select([self.master], [], [], timeout)
@@ -707,6 +1131,58 @@ class PtyProcess:
         raise AssertionError(
             "timed out waiting for fresh terminal output; tail:\n"
             + fresh[-2000:]
+        )
+
+    def wait_for_screen(
+        self,
+        predicate: Callable[[str], bool],
+        *,
+        timeout: float = 5.0,
+    ) -> str:
+        """Wait for *predicate* over the reconstructed visible screen."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                while self.read_once(0.01):
+                    pass
+            else:
+                while self.read_once(0.05):
+                    pass
+            screen = self.screen_text
+            if predicate(screen):
+                return screen
+            if self.proc.poll() is not None:
+                break
+        screen = self.screen_text
+        raise AssertionError(
+            "timed out waiting for terminal screen; screen:\n" + screen
+        )
+
+    def wait_for_screen_since(
+        self,
+        offset: int,
+        predicate: Callable[[str], bool],
+        *,
+        timeout: float = 5.0,
+    ) -> str:
+        """Wait for a screen change after *offset* satisfying *predicate*."""
+        baseline = self.screen_at(offset)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                while self.read_once(0.01):
+                    pass
+            else:
+                while self.read_once(0.05):
+                    pass
+            screen = self.screen_text
+            if screen != baseline and predicate(screen):
+                return screen
+            if self.proc.poll() is not None:
+                break
+        screen = self.screen_text
+        raise AssertionError(
+            "timed out waiting for changed terminal screen; screen:\n" + screen
         )
 
     def send(self, data: str) -> None:
@@ -2005,9 +2481,11 @@ def test_pty_checkpoint8_feed_and_category_management_opml_and_guard(
         offset = proc.mark()
         proc.send("\r")
         export_path = tmp_path / "home" / "miniread.opml"
-        proc.wait_for_since(
-            offset, lambda t: f"OPML exported to {export_path}" in t
+        screen = proc.wait_for_screen_since(
+            offset, lambda s: f"OPML exported to {export_path}" in s
         )
+        assert f"OPML exported to {export_path}" in screen.splitlines()[-1]
+        assert export_path.exists()
         import xml.etree.ElementTree as ET
 
         root = ET.parse(export_path).getroot()
@@ -2046,5 +2524,80 @@ def test_pty_checkpoint8_feed_and_category_management_opml_and_guard(
         assert code == 0
         assert "Traceback" not in proc.text
         assert "\x1b[?1049l" in raw
+    finally:
+        proc.close()
+
+
+# ---------------------------------------------------------------------------
+# M9 macros and crash-safety pty tests
+
+
+def test_pty_macros_configured_in_ini_expand_through_live_ui(
+    fake_server: FakeServer, tmp_path: Path
+) -> None:
+    config_dir = tmp_path / "xdg-config" / "miniread"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "config.ini").write_text(
+        "[macros]\nzX = ?\n",
+        encoding="utf-8",
+    )
+    proc = run_miniread(fake_server, tmp_path)
+    try:
+        proc.wait_for_screen(
+            lambda s: "miniread — 2 feeds, 1 unread" in s
+            and "Example Feed" in s
+        )
+
+        # The first trigger key waits for the second; the macro then opens
+        # the live help screen through the normal key dispatch path.
+        proc.send("z")
+        time.sleep(0.05)
+        assert "Help — Feed list" not in proc.screen_text
+        proc.send("X")
+        proc.wait_for_screen(lambda s: "Help — Feed list" in s)
+        proc.send("G")
+        proc.wait_for_screen(
+            lambda s: "Macros" in s and "zX" in s and "Expands to ?" in s
+        )
+
+        proc.send("Q")
+        code = proc.wait_exit()
+        raw = proc.raw.decode("utf-8", errors="replace")
+        assert code == 0
+        assert "Traceback" not in proc.text
+        assert "\x1b[?1049l" in raw
+    finally:
+        proc.close()
+
+
+def test_pty_fatal_error_restores_terminal_and_prints_diagnostic(
+    fake_server: FakeServer, tmp_path: Path
+) -> None:
+    hook = tmp_path / "crash_hook.py"
+    hook.write_text(
+        "def boom(*args, **kwargs):\n"
+        "    raise RuntimeError('fatal boom')\n"
+        "state.current.handle_action = boom\n"
+        "state.set_status('crash armed')\n",
+        encoding="utf-8",
+    )
+    proc = run_miniread(fake_server, tmp_path)
+    try:
+        proc.wait_for_screen(
+            lambda s: "miniread — 2 feeds, 1 unread" in s
+            and "Example Feed" in s
+        )
+        proc.send(":source " + str(hook) + "\r")
+        proc.wait_for_screen(lambda s: "crash armed" in s)
+
+        # Trigger a screen action; the injected exception escapes the app loop.
+        proc.send("n")
+        code = proc.wait_exit()
+        raw = proc.raw.decode("utf-8", errors="replace")
+        assert code == 1
+        assert "miniread: fatal boom" in proc.text
+        assert "Traceback" not in proc.text
+        assert "\x1b[?1049l" in raw
+        assert "\x1b[?25h" in raw
     finally:
         proc.close()

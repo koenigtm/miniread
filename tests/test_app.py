@@ -594,6 +594,168 @@ def test_open_choose_modal_picker_jk_select_and_render(app: App) -> None:
     assert selected == [{"name": "two"}]
 
 
+def _macro_screen(application: App) -> DummyScreen:
+    screen = DummyScreen(application)
+    screen.default_bindings = (
+        Binding("up", ("k", "UP"), "Move up"),
+        Binding("do_thing", ("x",), "Do a thing"),
+        Binding("open", ("ENTER",), "Open"),
+        Binding("mark", ("m",), "Mark"),
+        Binding("top", ("g",), "Top"),
+    )
+    application.push_screen(screen)
+    return screen
+
+
+def test_invalid_macro_config_rejected() -> None:
+    cases = [
+        ({"": ["ENTER"]}, "non-empty"),
+        ({"g N": ["ENTER"]}, "whitespace"),
+        ({"gN": []}, "at least one key"),
+        ({"gN": ["NOTAKEY"]}, "unknown key name"),
+        ({"gN": ["ENTER", ""]}, "empty key name"),
+    ]
+    for macros, fragment in cases:
+        cache = Cache(":memory:")
+        try:
+            with pytest.raises(ConfigError) as excinfo:
+                App(Config(macros=macros), object(), cache)
+            assert fragment in str(excinfo.value)
+        finally:
+            cache.close()
+
+
+def test_single_key_macro_takes_priority_over_binding() -> None:
+    cache = Cache(":memory:")
+    try:
+        application = App(Config(macros={"x": ["k"]}), object(), cache)
+        screen = _macro_screen(application)
+        assert application.handle_key(Key("x", "x")) is True
+        assert screen.actions == [("up", "k")]
+    finally:
+        cache.close()
+
+
+def test_multi_key_macro_prefix_case_and_expansion_order() -> None:
+    cache = Cache(":memory:")
+    try:
+        config = Config(macros={"gN": ["ENTER", "m"], "gn": ["x"]})
+        application = App(config, object(), cache)
+        screen = _macro_screen(application)
+
+        # First key of a multi-key trigger is buffered, not dispatched.
+        assert application.handle_key(Key("g", "g")) is True
+        assert screen.actions == []
+        assert application.handle_key(Key("N", "N")) is True
+        assert screen.actions == [("open", "ENTER"), ("mark", "m")]
+
+        # Triggers are case-sensitive: gn is a different macro.
+        screen.actions.clear()
+        application.handle_key(Key("g", "g"))
+        application.handle_key(Key("n", "n"))
+        assert screen.actions == [("do_thing", "x")]
+    finally:
+        cache.close()
+
+
+def test_macro_prefix_fallback_replays_buffered_and_current_keys() -> None:
+    cache = Cache(":memory:")
+    try:
+        application = App(Config(macros={"gN": ["ENTER"]}), object(), cache)
+        screen = _macro_screen(application)
+
+        assert application.handle_key(Key("g", "g")) is True
+        assert screen.actions == []
+        assert application.handle_key(Key("x", "x")) is True
+        assert screen.actions == [("top", "g"), ("do_thing", "x")]
+    finally:
+        cache.close()
+
+
+def test_escape_cancels_pending_macro_prefix() -> None:
+    cache = Cache(":memory:")
+    try:
+        application = App(Config(macros={"gN": ["ENTER"]}), object(), cache)
+        screen = _macro_screen(application)
+
+        application.handle_key(Key("g", "g"))
+        assert application.handle_key(Key("ESC")) is True
+        assert screen.actions == []
+        assert application.handle_key(Key("N", "N")) is False
+        assert screen.actions == []
+
+        application.handle_key(Key("g", "g"))
+        assert application.handle_key(Key("N", "N")) is True
+        assert screen.actions == [("open", "ENTER")]
+    finally:
+        cache.close()
+
+
+def test_macros_not_intercepted_in_prompts_confirm_or_choose() -> None:
+    cache = Cache(":memory:")
+    try:
+        config = Config(macros={"a": ["x"], "gz": ["ENTER"]})
+        application = App(config, object(), cache)
+        screen = _macro_screen(application)
+
+        application.open_prompt("Name: ")
+        for char in "gza":
+            application.handle_key(Key(char, char))
+        assert application.prompt is not None
+        assert application.prompt.editor.text == "gza"
+        assert screen.actions == []
+        application.handle_key(Key("ESC"))
+        assert application.prompt is None
+
+        confirmed: list[str] = []
+        application.request_confirm("Proceed?", lambda: confirmed.append("yes"))
+        application.handle_key(Key("g", "g"))
+        application.handle_key(Key("z", "z"))
+        assert application.confirm_state is not None
+        assert confirmed == []
+        application.handle_key(Key("y", "y"))
+        assert confirmed == ["yes"]
+        assert screen.actions == []
+
+        chosen: list[str] = []
+        application.app_choose("Pick", ["one", "two"], chosen.append)
+        application.handle_key(Key("g", "g"))
+        application.handle_key(Key("j", "j"))
+        assert application.choose_state is not None
+        assert application.choose_state.cursor == 1
+        application.handle_key(Key("ENTER"))
+        assert chosen == ["two"]
+        assert screen.actions == []
+    finally:
+        cache.close()
+
+
+def test_macro_expansion_runs_global_actions_and_supports_self_reference_guard() -> None:
+    cache = Cache(":memory:")
+    try:
+        application = App(Config(macros={"h": ["?"]}), object(), cache)
+        _macro_screen(application)
+        assert application.handle_key(Key("h", "h")) is True
+        assert application.current is not None
+        assert application.current.name == "help"
+    finally:
+        cache.close()
+
+    for macros in ({"a": ["a"]}, {"a": ["b"], "b": ["a"]}):
+        cache = Cache(":memory:")
+        try:
+            application = App(Config(macros=macros), object(), cache)
+            screen = _macro_screen(application)
+            assert application.handle_key(Key("a", "a")) is True
+            assert application.status_error is True
+            message = application.status_message.lower()
+            assert "macro" in message
+            assert "depth" in message
+            assert screen.actions == []
+        finally:
+            cache.close()
+
+
 def test_open_choose_cancel_esc_q_and_Q_quit(app: App) -> None:
     screen = DummyScreen(app)
     app.push_screen(screen)

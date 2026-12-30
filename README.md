@@ -5,7 +5,7 @@ the minimalist feed reader.  It is written in Python and deliberately
 modelled after the classic console news readers and mail clients —
 **slrn**, **mutt** and **newsboat** — rather than after modern web UIs.
 
-*Draft document, 2026-12-07.*
+*Version 0.1.0.*
 
 ## Why
 
@@ -81,16 +81,25 @@ miniread
 │   ├── draw.py    curses windows: frames, lists, status line
 │   └── input.py   key handling via curses get_wch/getch, key names
 ├── ui/
-│   ├── feedlist.py   the group-buffer screen (M5)
+│   ├── command.py    line editor, prompts and text input (M5)
+│   ├── feedlist.py   the group-buffer screen (M5, feed management M8)
 │   ├── entrylist.py  the article-list screen (M6)
 │   ├── article.py    the pager (M7)
-│   └── help.py       keybinding help screen (M5)
-├── app.py         screen state machine and shared application state (M5)
-└── main.py        entry point, command line parsing
+│   └── help.py       live keybinding/macro help screen (M5)
+├── app.py         screen stack, command prompt, jobs and shared state (M5)
+└── main.py        entry point, command line dispatch
 ```
 
-No modules are implemented yet; the implementation plan lives in
-[MILESTONES.md](MILESTONES.md).
+Milestones M0–M8 are implemented, and M9 supplies the 0.1 polish
+(keybinding/macro handling, scripting hook, theming, crash-safety and
+documentation).  The milestone-by-milestone implementation record and
+post-0.1 ideas live in [MILESTONES.md](MILESTONES.md).  In summary:
+the configuration loader validates every section and key; the HTTP/API
+layer speaks to Miniflux with token auth and typed errors; the SQLite
+cache stores feeds, categories, entry metadata and content with a
+pending-write queue; and the curses UI provides feed list, entry list,
+article pager, live help, command prompt and feed/category management
+(add, edit, delete, OPML export).
 
 Notes on the major choices:
 
@@ -145,7 +154,7 @@ no Makefile:
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -e '.[test]'   # editable install + pytest; provides `miniread`
-pytest                     # unit tests + integration tests against a live server
+pytest                     # unit + local PTY tests; live integration is gated
 ```
 
 For a non-editable install, use `pip install .` (or `pipx install .`).
@@ -186,8 +195,22 @@ sort_direction = desc
 entry_page_size = 100
 
 [keybindings]
+# screen.action = key1, key2
 entrylist.open = o, RET
+
+[macros]
+# trigger key sequence = comma-separated key names
+gN = ENTER, m
 ```
+
+`sort_order` accepts `published_at`, `updated_at` or `title` (the entry
+list also offers the local-only `unread` order and `:sort`); the
+user-facing `updated_at` name is mapped to Miniflux's server-side
+`changed_at` order parameter.  Keybinding key names are comma-separated.
+Macro option names are case-sensitive per-character key sequences (for
+example `gN` is the sequence `g`, then `N`), and each macro expands to a
+comma-separated list of key names.  Macros and custom bindings appear in
+the live help screen (`?`).
 
 The API token is generated in the Miniflux web UI
 (*Settings → API keys*); miniread never asks for your login password.
@@ -205,15 +228,28 @@ keybindings for the current screen, `R` refreshes all feeds,
 
 ## Testing
 
-Unit tests use `pytest`.  Integration tests are skipped unless
-`MINIREAD_TEST_URL` and `MINIREAD_TEST_TOKEN` are set; they exercise
-the API layer against a real Miniflux instance and are read-only
-except for a dedicated test feed.
+The test suite uses `pytest` and covers configuration, CLI options,
+HTTP/API (including recorded fixtures), cache, rendering, the curses
+terminal/widget layer, every screen, keybindings/macros, and the
+application shell.  Local PTY tests drive the real curses UI against an
+in-process fixture server (including refresh, catch-up, feed/category
+management and offline/pending-write behaviour) without needing a live
+Miniflux server.
+
+Live integration tests are skipped unless `MINIREAD_TEST_URL` and
+`MINIREAD_TEST_TOKEN` are set; they exercise the API layer and cache
+rebuild against a real Miniflux instance and restore any state they
+temporarily mutate.
 
 ## Status
 
-Pre-alpha.  Just starting out — no code has been written yet.  The
-implementation plan is in [MILESTONES.md](MILESTONES.md).
+Version 0.1.0.  Milestones M0–M8 are complete and M9 completes the
+0.1 release work (keybinding redefinition and macros, `:source`
+scripting hook, theming/`NO_COLOR`, performance and crash-safety
+checks, and documentation including the `miniread(1)` man page).  The
+detailed implementation log and post-0.1 candidates are in
+[MILESTONES.md](MILESTONES.md).  See [MANUAL.md](MANUAL.md) or
+`man ./miniread.1` for the user manual.
 
 ## License
 

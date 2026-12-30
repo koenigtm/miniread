@@ -46,6 +46,7 @@ def test_defaults_when_default_config_missing(tmp_path: Path) -> None:
     assert config.rendering.text_width == 0
     assert config.rendering.html_renderer == ""
     assert config.keybindings == {}
+    assert config.macros == {}
     assert warnings == []
 
 
@@ -114,6 +115,60 @@ def test_parse_all_documented_options(tmp_path: Path) -> None:
         "feedlist.refresh": ["R"],
         "entrylist.mark_read": ["m", "r"],
     }
+
+
+def test_parse_macros_preserves_trigger_case_and_normalises_expansions(
+    tmp_path: Path,
+) -> None:
+    path = write_config(
+        tmp_path / "config.ini",
+        """
+        [macros]
+        gN = ENTER, m
+        gn = j, ret
+        z = PgUp , Ctrl-b
+        """,
+    )
+
+    config, warnings = load_with_warnings(path)
+
+    assert warnings == []
+    assert config.macros == {
+        "gN": ["ENTER", "m"],
+        "gn": ["j", "ENTER"],
+        "z": ["PGUP", "C-b"],
+    }
+
+
+def test_other_config_options_remain_case_insensitive_with_macros(
+    tmp_path: Path,
+) -> None:
+    path = write_config(
+        tmp_path / "config.ini",
+        """
+        [server]
+        URL = https://case.example
+        TIMEOUT = 9
+
+        [reading]
+        BROWSER = firefox %u
+
+        [keybindings]
+        EntryList.Open = o, RET
+
+        [macros]
+        gN = ENTER, m
+        """,
+    )
+
+    config, warnings = load_with_warnings(path)
+
+    assert warnings == []
+    assert config.server.url == "https://case.example"
+    assert config.server.timeout == 9
+    assert config.reading.browser == "firefox %u"
+    assert config.keybindings == {"entrylist.open": ["o", "RET"]}
+    assert config.macros == {"gN": ["ENTER", "m"]}
 
 
 def test_percent_sequences_are_literal(tmp_path: Path) -> None:
@@ -436,6 +491,12 @@ def test_cli_empty_url_is_error(tmp_path: Path) -> None:
         ("[keybindings]\nentrylist.a.b = o\n", "screen.action"),
         ("[keybindings]\nentrylist.open =\n", "at least one key"),
         ("[keybindings]\nentrylist.open = , ,\n", "at least one key"),
+        ("[macros]\ngN =\n", "at least one key"),
+        ("[macros]\ngN = , ,\n", "at least one key"),
+        ("[macros]\ngN = NOTAKEY\n", "unknown key name"),
+        ("[macros]\ng N = ENTER\n", "whitespace"),
+        ("[macros]\ngN ENTER\n", "parsing errors"),
+        ("[macros]\n = ENTER\n", "parsing errors"),
     ],
 )
 def test_config_errors_are_single_line(
