@@ -171,6 +171,7 @@ title, feed and date.
 | `b`              | toggle starred                             |
 | `1`–`9`          | select link *n* (status line shows its URL)|
 | `v`              | open the current link in the browser (the entry's URL if no link is selected) |
+| `w`              | save the current article to a third-party service (server-side "save") |
 | `r`              | re-fetch full content from the original site and re-render (background) |
 | `q`, `BACKSPACE` | back to the entry list                     |
 | `?`, `:`         | help / command prompt                      |

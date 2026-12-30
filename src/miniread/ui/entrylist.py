@@ -1299,8 +1299,7 @@ class EntryListScreen(Screen):
             return
         self.app.set_status(f"Opening {url} in browser")
 
-    def save_cursor(self) -> None:
-        entry = self._entry_at_cursor()
+    def save_entry(self, entry: dict[str, Any] | None) -> None:
         if entry is None:
             self.app.set_status("No entry selected", error=True)
             return
@@ -1329,6 +1328,9 @@ class EntryListScreen(Screen):
             on_success=on_success,
             on_error=on_error,
         )
+
+    def save_cursor(self) -> None:
+        self.save_entry(self._entry_at_cursor())
 
     def _command_sort(self, args: str) -> None:
         parts = args.split()

@@ -2050,7 +2050,7 @@ def _install_m7_fixture(server: FakeServer) -> None:
     server.unreads = {"11": 3, "12": 0}
 
 
-def test_pty_checkpoint7_article_view_scroll_links_star_refetch_and_back(
+def test_pty_checkpoint7_article_view_scroll_links_star_save_refetch_and_back(
     fake_server: FakeServer, tmp_path: Path
 ) -> None:
     _install_m7_fixture(fake_server)
@@ -2233,6 +2233,15 @@ def test_pty_checkpoint7_article_view_scroll_links_star_refetch_and_back(
             == [(1,)],
             what="entry 104 starred in cache",
         )
+
+        # w saves the current article through the server-side integration.
+        offset = proc.mark()
+        proc.send("w")
+        _wait_until(
+            lambda: 104 in fake_server.saved,
+            what="entry 104 saved from pager",
+        )
+        proc.wait_for_since(offset, lambda t: "Saved entry: Linked article" in t)
 
         # r re-fetches full content from the server scraper and re-renders.
         offset = proc.mark()

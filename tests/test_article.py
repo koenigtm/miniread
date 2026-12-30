@@ -105,6 +105,7 @@ class FakeClient:
         self.block_fetch = False
         self.fetch_started = threading.Event()
         self.fetch_release = threading.Event()
+        self.saved: list[int] = []
 
     def _ref(self, entry_id: int) -> dict[str, Any]:
         for entry in self.entries_data:
@@ -209,6 +210,12 @@ class FakeClient:
         if self.fetch_error is not None:
             raise self.fetch_error
         return dict(self.fetch_result)
+
+    def save_entry(self, entry_id: int) -> None:
+        self.calls.append(("save_entry", {"entry_id": int(entry_id)}))
+        if self.fail_writes is not None:
+            raise self.fail_writes
+        self.saved.append(int(entry_id))
 
 
 def make_app(
@@ -876,6 +883,52 @@ def test_refetch_background_does_not_block_returning_to_entry_list() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Server-side save
+
+
+def test_article_save_entry_uses_current_article_and_reports_errors() -> None:
+    app, cache, client = make_app(
+        [
+            make_entry(1, title="First article", content="<p>First body.</p>"),
+            make_entry(2, title="Second article", content="<p>Second body.</p>"),
+        ]
+    )
+    try:
+        parent, screen = open_article(app, FakeFrame())
+        app.render()
+        app.handle_key(Key("w", "w"))
+        assert app.wait_for_background(3.0)
+        assert ("save_entry", {"entry_id": 1}) in client.calls
+        assert client.saved == [1]
+        assert app.status_line()[0] == "Saved entry: First article"
+
+        # Advancing in the pager saves the article shown, not the old entry.
+        app.handle_key(Key("n", "n"))
+        assert screen.entry_id == 2
+        assert parent.list.cursor == 1
+        app.handle_key(Key("w", "w"))
+        assert app.wait_for_background(3.0)
+        assert client.saved == [1, 2]
+        assert app.status_line()[0] == "Saved entry: Second article"
+
+        # The command prompt reaches the same save action from the article.
+        app.execute_command("save-entry")
+        assert app.wait_for_background(3.0)
+        assert client.saved == [1, 2, 2]
+
+        # A network failure is reported and marks the parent list offline.
+        client.fail_writes = NetworkError("connection lost")
+        app.handle_key(Key("w", "w"))
+        assert app.wait_for_background(3.0)
+        assert app.status_line()[0] == "Save failed: connection lost"
+        assert app.status_error is True
+        assert parent.offline is True
+        assert client.saved == [1, 2, 2]
+    finally:
+        cache.close()
+
+
+# ---------------------------------------------------------------------------
 # Config / key dispatch / help / back
 
 
@@ -931,6 +984,7 @@ def test_article_default_bindings_match_manual() -> None:
     assert by_action["toggle_star"] == ("b",)
     assert by_action["select_link"] == tuple("123456789")
     assert by_action["browser"] == ("v",)
+    assert by_action["save"] == ("w",)
     assert by_action["refetch"] == ("r",)
     assert by_action["back"] == ("BACKSPACE",)
 
@@ -958,6 +1012,7 @@ def test_help_overlay_command_prompt_back_and_global_quit() -> None:
         assert "Select link n" in joined
         assert "1–9" in joined
         assert "Back to the entry list" in joined
+        assert "Save the entry (server-side integration)" in joined
         assert "Re-fetch full content from the original site" in joined
         # q closes help without losing the article scroll position.
         app.handle_key(Key("q", "q"))

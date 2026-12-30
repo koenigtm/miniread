@@ -247,6 +247,7 @@ class ArticleScreen(Screen):
         Binding("toggle_star", ("b",), "Toggle starred"),
         Binding("select_link", tuple("123456789"), "Select link n", label="1–9"),
         Binding("browser", ("v",), "Open current link or entry URL in browser"),
+        Binding("save", ("w",), "Save the entry (server-side integration)"),
         Binding("refetch", ("r",), "Re-fetch full content from the original site"),
         Binding("back", ("BACKSPACE",), "Back to the entry list"),
     )
@@ -601,6 +602,10 @@ class ArticleScreen(Screen):
         if hasattr(self.parent, "_set_starred"):
             self.parent._set_starred(entry, not bool(entry.get("starred")))
 
+    def save_entry(self) -> None:
+        entry = self.current_entry()
+        self.parent.save_entry(entry)
+
     def refetch_content(self) -> bool:
         entry = self.current_entry()
         if entry is None:
@@ -721,6 +726,8 @@ class ArticleScreen(Screen):
                 )
         elif action == "browser":
             self.open_browser()
+        elif action == "save":
+            self.save_entry()
         elif action == "refetch":
             self.refetch_content()
         elif action == "back":
