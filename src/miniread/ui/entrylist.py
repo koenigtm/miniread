@@ -197,6 +197,7 @@ class EntryListScreen(Screen):
         Binding("open", ("ENTER",), "Open the article"),
         Binding("toggle_read", ("m", "r"), "Toggle read/unread"),
         Binding("mark_read_down", ("d",), "Mark read and move down"),
+        Binding("mark_above_read", ("C",), "Mark all entries above the cursor read"),
         Binding("toggle_star", ("b", "*"), "Toggle starred"),
         Binding("next_unread", ("n",), "Next unread entry"),
         Binding("prev_unread", ("p",), "Previous unread entry"),
@@ -788,6 +789,122 @@ class EntryListScreen(Screen):
             self._set_read(entry, True, session_mark=True)
         self._move_down_after_action()
 
+    def mark_above_read(self) -> None:
+        """Mark all unread entries above the cursor as read.
+
+        The cursor entry itself is left unchanged.  The update is applied
+        optimistically to the cache and list, sent as a single batched
+        request, and queued as pending writes when offline.
+        """
+        if not self.entries:
+            self.app.set_status("No entries", error=True)
+            return
+        cursor = max(0, min(self.list.cursor, len(self.entries) - 1))
+        if cursor == 0:
+            self.app.set_status("No entries above cursor")
+            return
+        targets: list[tuple[int, dict[str, Any], str]] = []
+        for entry in self.entries[:cursor]:
+            previous = str(entry.get("status") or "unread")
+            if previous == "read":
+                continue
+            try:
+                entry_id = int(entry.get("id"))
+            except (TypeError, ValueError):
+                continue
+            targets.append((entry_id, entry, previous))
+        if not targets:
+            self.app.set_status("No unread entries above cursor")
+            return
+
+        ids = [entry_id for entry_id, _entry, _previous in targets]
+        previous_status = {entry_id: previous for entry_id, _entry, previous in targets}
+        cache = self.app.cache
+        for _entry_id, entry, _previous in targets:
+            self._ensure_cached(entry)
+            entry["status"] = "read"
+        self._session_read.update(ids)
+        cache.set_entries_status(ids, "read", queue=True)
+        width = self._last_width if self._last_width > 0 else 80
+        self._rebuild_items(width)
+        count = len(ids)
+
+        if self.offline:
+            self._from_cache = True
+            self.app.set_status(f"Offline — queued {count} mark-read change(s)")
+            return
+
+        client = self.app.client
+        generation = self._generation
+
+        def work() -> None:
+            for start in range(0, count, 1000):
+                client.set_entries_status(ids[start : start + 1000], "read")
+
+        def _pending_status_writes() -> list[Any]:
+            try:
+                return list(cache.pending_list(kind="status"))
+            except Exception:
+                return []
+
+        def on_success(_value: Any) -> None:
+            wanted = set(ids)
+            for write in _pending_status_writes():
+                if write.entry_id in wanted and write.value == "read":
+                    cache.pending_remove(write.id)
+            if generation == self._generation:
+                self.app.set_status(f"Marked {count} entries above as read")
+
+        def on_error(error: BaseException) -> None:
+            message = _error_text(error)
+            if isinstance(error, NetworkError):
+                self.offline = True
+                self._from_cache = True
+                if generation == self._generation:
+                    self.app.set_status(
+                        f"Offline — queued {count} mark-read change(s)",
+                        error=True,
+                    )
+                return
+            wanted = set(ids)
+            superseded: set[int] = set()
+            for write in _pending_status_writes():
+                if write.entry_id not in wanted:
+                    continue
+                if write.value == "read":
+                    cache.pending_remove(write.id)
+                else:
+                    superseded.add(write.entry_id)
+            for entry_id in ids:
+                if entry_id in superseded:
+                    continue
+                index = self._entry_index(entry_id)
+                if index is None:
+                    continue
+                live = self.entries[index]
+                if str(live.get("status") or "unread") != "read":
+                    continue
+                prior = previous_status[entry_id]
+                live["status"] = prior
+                if prior != "read":
+                    self._session_read.discard(entry_id)
+                cache.update_entry_flags(
+                    entry_id, read=(prior == "read"), queue=False
+                )
+            self._rebuild_items(width)
+            if generation == self._generation:
+                self.app.set_status(
+                    f"Mark above read failed: {message}", error=True
+                )
+
+        self.app.start_background(
+            self._next_job_name("entrylist_mark_above"),
+            f"Marking {count} entries read…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
     def toggle_star_cursor(self) -> None:
         entry = self._entry_at_cursor()
         if entry is None:
@@ -1277,6 +1394,8 @@ class EntryListScreen(Screen):
             self.toggle_read_cursor()
         elif action == "mark_read_down":
             self.mark_read_down()
+        elif action == "mark_above_read":
+            self.mark_above_read()
         elif action == "toggle_star":
             self.toggle_star_cursor()
         elif action == "next_unread":

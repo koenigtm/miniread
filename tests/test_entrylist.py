@@ -872,6 +872,149 @@ def test_d_marks_read_moves_down_and_uses_session_flag() -> None:
         cache.close()
 
 
+def test_C_marks_unread_entries_above_cursor_in_one_batch() -> None:
+    entries = [
+        make_entry(1, title="One", published_at="2026-12-20T12:00:00Z"),
+        make_entry(2, status="read", title="Two", published_at="2026-12-19T12:00:00Z"),
+        make_entry(3, title="Three", published_at="2026-12-18T12:00:00Z"),
+        make_entry(4, title="Four", published_at="2026-12-17T12:00:00Z"),
+    ]
+    client = FakeClient(entries)
+    application, cache = make_app(client)
+    try:
+        screen = push_entrylist(application, EntrySource.all_source())
+        assert application.wait_for_background(2.0)
+        assert [e["id"] for e in screen.entries] == [1, 2, 3, 4]
+        application.handle_key(Key("j", "j"))
+        application.handle_key(Key("j", "j"))
+        application.handle_key(Key("j", "j"))
+        assert screen.list.cursor == 3
+        assert screen.entries[3]["id"] == 4
+
+        application.frame = FakeFrame()
+        application.handle_key(Key("C", "C"))
+        assert screen.list.cursor == 3
+        assert [e["status"] for e in screen.entries] == [
+            "read",
+            "read",
+            "read",
+            "unread",
+        ]
+        assert 1 in screen._session_read
+        assert 3 in screen._session_read
+        assert 4 not in screen._session_read
+        assert cache.entry(1)["status"] == "read"
+        assert cache.entry(3)["status"] == "read"
+        assert cache.entry(4)["status"] == "unread"
+
+        assert application.wait_for_background(2.0)
+        status_calls = [
+            kwargs
+            for name, kwargs in client.calls
+            if name == "set_entries_status"
+        ]
+        assert status_calls == [
+            {"entry_ids": [1, 3], "status": "read"}
+        ]
+        assert client._entry_ref(1)["status"] == "read"
+        assert client._entry_ref(2)["status"] == "read"
+        assert client._entry_ref(3)["status"] == "read"
+        assert client._entry_ref(4)["status"] == "unread"
+        assert cache.pending_count() == 0
+        assert application.status_line()[0] == "Marked 2 entries above as read"
+
+        application.render()
+        assert screen.list.items[0].text.startswith("d")
+        assert screen.list.items[1].text.startswith("-")
+        assert screen.list.items[2].text.startswith("d")
+        assert screen.list.items[3].text.startswith("N")
+    finally:
+        cache.close()
+
+
+def test_C_above_read_no_ops_at_top_or_when_above_is_already_read() -> None:
+    entries = [
+        make_entry(1, status="read", published_at="2026-12-20T12:00:00Z"),
+        make_entry(2, status="unread", published_at="2026-12-19T12:00:00Z"),
+    ]
+    client = FakeClient(entries)
+    application, cache = make_app(client)
+    try:
+        screen = push_entrylist(application, EntrySource.all_source())
+        assert application.wait_for_background(2.0)
+
+        application.handle_key(Key("C", "C"))
+        assert screen.list.cursor == 0
+        assert "No entries above cursor" in application.status_line()[0]
+        assert not any(
+            name == "set_entries_status" for name, _kwargs in client.calls
+        )
+
+        application.handle_key(Key("j", "j"))
+        assert screen.list.cursor == 1
+        application.handle_key(Key("C", "C"))
+        assert screen.list.cursor == 1
+        assert "No unread entries above cursor" in application.status_line()[0]
+        assert not any(
+            name == "set_entries_status" for name, _kwargs in client.calls
+        )
+    finally:
+        cache.close()
+
+
+def test_C_marks_above_read_offline_and_on_network_failure_queues() -> None:
+    offline_client = FakeClient()
+    offline_client.fail_load = True
+    app, cache = make_app(offline_client)
+    try:
+        cache.store_entries(
+            [
+                make_entry(11, published_at="2026-12-20T12:00:00Z"),
+                make_entry(12, published_at="2026-12-19T12:00:00Z"),
+                make_entry(13, published_at="2026-12-18T12:00:00Z"),
+            ]
+        )
+        screen = push_entrylist(app, EntrySource.all_source())
+        assert app.wait_for_background(2.0)
+        assert screen.offline is True
+        app.handle_key(Key("j", "j"))
+        app.handle_key(Key("j", "j"))
+        app.handle_key(Key("C", "C"))
+        assert [e["status"] for e in screen.entries] == ["read", "read", "unread"]
+        assert cache.pending_count() == 2
+        assert "queued 2 mark-read change(s)" in app.status_line()[0]
+    finally:
+        cache.close()
+
+    online_client = FakeClient(
+        [
+            make_entry(21, published_at="2026-12-20T12:00:00Z"),
+            make_entry(22, published_at="2026-12-19T12:00:00Z"),
+            make_entry(23, published_at="2026-12-18T12:00:00Z"),
+        ]
+    )
+    app2, cache2 = make_app(online_client)
+    try:
+        screen2 = push_entrylist(app2, EntrySource.all_source())
+        assert app2.wait_for_background(2.0)
+        app2.handle_key(Key("j", "j"))
+        app2.handle_key(Key("j", "j"))
+        online_client.fail_writes = NetworkError("connection lost")
+        app2.handle_key(Key("C", "C"))
+        assert app2.wait_for_background(2.0)
+        assert [e["status"] for e in screen2.entries] == [
+            "read",
+            "read",
+            "unread",
+        ]
+        assert cache2.pending_count() == 2
+        assert screen2.offline is True
+        assert "queued 2 mark-read change(s)" in app2.status_line()[0]
+        assert app2.status_error is True
+    finally:
+        cache2.close()
+
+
 # ---------------------------------------------------------------------------
 # Navigation
 
@@ -1347,6 +1490,7 @@ def test_default_bindings_cover_manual_and_help_text() -> None:
     assert "ENTER" in actions["open"]
     assert set(actions["toggle_read"]) == {"m", "r"}
     assert actions["mark_read_down"] == ("d",)
+    assert actions["mark_above_read"] == ("C",)
     assert set(actions["toggle_star"]) == {"b", "*"}
     assert actions["next_unread"] == ("n",)
     assert actions["prev_unread"] == ("p",)
@@ -1370,7 +1514,7 @@ def test_default_bindings_cover_manual_and_help_text() -> None:
         assert keymap["G"] == "fetch_content"
         assert keymap["END"] == "bottom"
         assert keymap["HOME"] == "top"
-        for key in ("m", "r", "d", "b", "*", "n", "p", "N", "P", "TAB", "s", "o", "S", "/", "R", "c", "G", "v", "w"):
+        for key in ("m", "r", "d", "C", "b", "*", "n", "p", "N", "P", "TAB", "s", "o", "S", "/", "R", "c", "G", "v", "w"):
             assert key in keymap
         sections = application.binding_sections(
             EntryListScreen(application, EntrySource.all_source())
@@ -1383,6 +1527,7 @@ def test_default_bindings_cover_manual_and_help_text() -> None:
         assert "Fetch full content from the server" in text
         assert "Open the selected entry in the browser" in text
         assert "Catch up all entries in this view" in text
+        assert "Mark all entries above the cursor read" in text
         assert "Search entries" in text
     finally:
         cache.close()

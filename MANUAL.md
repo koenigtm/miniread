@@ -122,6 +122,7 @@ current view, sort order and position, e.g.
 | `ENTER`        | open the article (article view, marks it read)|
 | `m` or `r`     | toggle read/unread                           |
 | `d`            | mark read and move down (slrn-style catch-up)|
+| `C`            | mark all unread entries above the cursor read (cursor entry unchanged) |
 | `b` or `*`     | toggle starred                               |
 | `n` / `p`      | next / previous unread entry                 |
 | `N` / `P`      | next / previous feed (with unread)           |
