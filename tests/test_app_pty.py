@@ -2094,6 +2094,12 @@ def test_pty_checkpoint7_article_view_scroll_links_star_refetch_and_back(
             and "Short first article." in t
             and "Marked read: Short one" in t,
         )
+        article_lines = [
+            line
+            for line in proc.screen_text.splitlines()
+            if "Short first article." in line
+        ]
+        assert article_lines == ["  Short first article."]
         _wait_until(
             lambda: fake_server.entry_by_id(101)["status"] == "read",
             what="entry 101 read on server when opened",

@@ -428,6 +428,20 @@ class ScrollableList:
             else min(max(0, int(width)), max_width)
         )
         visible = self.visible(view_height)
+        if x > 0:
+            # Clear the left margin too; otherwise text from a full-width
+            # screen (for example an entry-list flag) remains visible beside
+            # the indented rows.
+            for row_offset in range(view_height):
+                draw_text(
+                    win,
+                    y + row_offset,
+                    0,
+                    "",
+                    width=x,
+                    attr=normal_attr,
+                    pad=True,
+                )
         rendered = 0
         for row_offset in range(view_height):
             if row_offset < len(visible):

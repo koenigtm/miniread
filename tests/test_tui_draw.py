@@ -331,6 +331,19 @@ def test_scrollable_list_render_clips_pads_selects_and_clears() -> None:
     assert win3.row_calls(3)[0][2] == "      "
 
 
+def test_scrollable_list_render_with_x_offset_clears_left_margin() -> None:
+    win = FakeWindow(2, 8)
+    win.addnstr(0, 0, "- old   ", 8)
+    win.addnstr(1, 0, "* old   ", 8)
+
+    widget = ScrollableList(["alpha", "beta"])
+    assert widget.render(win, x=2) == 2
+
+    assert win.row_text(0) == "  alpha "
+    assert win.row_text(1) == "  beta  "
+    assert win.row_calls(0)[1] == (0, 0, "  ", 2, 0)
+
+
 def test_scrollable_list_render_tiny_and_bounds() -> None:
     widget = ScrollableList(["a", "b"])
     tiny = FakeWindow(1, 1)
