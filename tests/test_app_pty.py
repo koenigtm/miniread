@@ -1261,17 +1261,19 @@ def test_pty_checkpoint5_feed_list_help_entries_refresh_and_quit(
 ) -> None:
     proc = run_miniread(fake_server, tmp_path)
     try:
-        # Feed list from the server, including counts, error badge and age.
-        text = proc.wait_for(
+        # Feed list from the server. Categories start collapsed with markers.
+        proc.wait_for(
             lambda t: "miniread — 2 feeds, 1 unread" in t
             and "Connected — 2 feeds, 1 unread" in t
-            and "Example Feed" in t
-            and "Another Feed" in t
             and "All" in t
             and "Reading" in t
-            and "(fetch error ×1)" in t
         )
-        assert "All" in text and "1 unread" in text
+        screen = proc.wait_for_screen(
+            lambda s: "▸ All" in s and "▸ Reading" in s
+        )
+        assert "Example Feed" not in screen
+        assert "Another Feed" not in screen
+        assert "All" in screen and "1 unread" in screen
         assert {"/v1/categories", "/v1/feeds", "/v1/feeds/counters"} <= {
             path for _method, path, _query in fake_server.calls
         }
@@ -1287,13 +1289,42 @@ def test_pty_checkpoint5_feed_list_help_entries_refresh_and_quit(
             and "Global keys" in t
             and "Refresh all feeds (background)" in t
             and "Catch up all feeds" in t
+            and "Collapse or expand the selected category" in t
+            and "Page down" in t
         )
         proc.send("q")
         proc.wait_for(lambda t: "All — 1 unread — ? help, Q quit" in t)
 
-        # Category jump 2 -> Reading, then j -> Another Feed.
+        # SPACE expands/collapses the selected category; feeds and badges
+        # appear only while it is expanded.
+        offset = proc.mark()
+        proc.send(" ")
+        proc.wait_for_screen_since(
+            offset,
+            lambda s: "▾ All" in s
+            and "Example Feed" in s
+            and "Another Feed" not in s,
+        )
+        proc.send(" ")
+        proc.wait_for_screen(
+            lambda s: "▸ All" in s and "Example Feed" not in s
+        )
+        proc.send(" ")
+        proc.wait_for_screen(
+            lambda s: "▾ All" in s and "Example Feed" in s
+        )
+
+        # Category jump 2 -> Reading, expand it, then j -> Another Feed.
         proc.send("2")
         proc.wait_for(lambda t: "Reading — 0 unread — ? help, Q quit" in t)
+        offset = proc.mark()
+        proc.send(" ")
+        proc.wait_for_screen_since(
+            offset,
+            lambda s: "▾ Reading" in s
+            and "Another Feed" in s
+            and "(fetch error ×1)" in s,
+        )
         proc.send("j")
         proc.wait_for(lambda t: "Another Feed — 0 unread — ? help, Q quit" in t)
 
@@ -1567,9 +1598,15 @@ def test_pty_checkpoint6_entry_list_views_marks_actions(
         )
         assert "status=" not in search_call
         assert "limit=" in search_call and "offset=0" in search_call
-        # q returns to the feed list at the All category row.
+        # q returns to the feed list at the collapsed All category row;
+        # SPACE expands it, then j selects Example Feed.
         proc.send("q")
         proc.wait_for(lambda t: "All — 3 unread — ? help, Q quit" in t)
+        offset = proc.mark()
+        proc.send(" ")
+        proc.wait_for_screen_since(
+            offset, lambda s: "▾ All" in s and "Example Feed" in s
+        )
         proc.send("j")
         proc.wait_for(
             lambda t: "Example Feed — 3 unread — ? help, Q quit" in t
@@ -1884,6 +1921,11 @@ def test_pty_checkpoint6_offline_cache_pending_and_reconnect_flush(
             offset,
             lambda t: "All — 1 unread — ? help, Q quit" in t,
         )
+        offset = proc.mark()
+        proc.send(" ")
+        proc.wait_for_screen_since(
+            offset, lambda s: "▾ All" in s and "Example Feed" in s
+        )
         proc.send("j")
         proc.wait_for(
             lambda t: "Example Feed — 1 unread — ? help, Q quit" in t
@@ -1923,9 +1965,18 @@ def test_pty_checkpoint6_offline_cache_pending_and_reconnect_flush(
             offset,
             lambda t: "Working from cache" in t
             and "miniread — 2 feeds, 1 unread (cached)" in t
-            and "Example Feed" in t,
+            and "All" in t
+            and "Reading" in t,
         )
-        # Cursor is on All; move to Example Feed and open it from cache.
+        proc2.wait_for_screen(
+            lambda s: "▸ All" in s and "▸ Reading" in s
+        )
+        # Cursor is on All; expand it, move to Example Feed and open it.
+        offset = proc2.mark()
+        proc2.send(" ")
+        proc2.wait_for_screen_since(
+            offset, lambda s: "▾ All" in s and "Example Feed" in s
+        )
         offset = proc2.mark()
         proc2.send("j\r")
         proc2.wait_for_since(
@@ -2059,7 +2110,8 @@ def test_pty_checkpoint7_article_view_scroll_links_star_save_refetch_and_back(
         proc.wait_for(
             lambda t: "miniread — 2 feeds, 3 unread" in t
             and "Connected — 2 feeds, 3 unread" in t
-            and "Example Feed" in t
+            and "All" in t
+            and "Reading" in t
         )
         # Open/close help once to clear the Connected status message.
         proc.send("?")
@@ -2069,7 +2121,12 @@ def test_pty_checkpoint7_article_view_scroll_links_star_save_refetch_and_back(
         proc.wait_for_since(
             offset, lambda t: "All — 3 unread — ? help, Q quit" in t
         )
-        # Open Example Feed's unread entry list (3 rows, newest first).
+        # Expand All, then open Example Feed's unread entry list.
+        offset = proc.mark()
+        proc.send(" ")
+        proc.wait_for_screen_since(
+            offset, lambda s: "▾ All" in s and "Example Feed" in s
+        )
         offset = proc.mark()
         proc.send("j")
         proc.wait_for_since(
@@ -2365,8 +2422,8 @@ def test_pty_checkpoint8_feed_and_category_management_opml_and_guard(
         proc.wait_for(
             lambda t: "miniread — 2 feeds, 1 unread" in t
             and "Connected — 2 feeds, 1 unread" in t
-            and "Example Feed" in t
-            and "Another Feed" in t
+            and "All" in t
+            and "Reading" in t
         )
 
         # a: URL -> discover (one subscription) -> default category -> feed added.
@@ -2391,6 +2448,16 @@ def test_pty_checkpoint8_feed_and_category_management_opml_and_guard(
         new_feed_id = int(new_feed["id"])
         assert new_feed["title"] == "Tigerdata Blog"
         assert int(new_feed["category"]["id"]) == 1  # server default All
+
+        # Expand All (cursor is still on it) to operate on its feed rows.
+        offset = proc.mark()
+        proc.send(" ")
+        proc.wait_for_screen_since(
+            offset,
+            lambda s: "▾ All" in s
+            and "Example Feed" in s
+            and "Tigerdata Blog" in s,
+        )
 
         # e on the feed: pre-filled title edited in place, then pre-filled
         # category accepted, PUT /v1/feeds/{id}.
@@ -2560,7 +2627,8 @@ def test_pty_macros_configured_in_ini_expand_through_live_ui(
     try:
         proc.wait_for_screen(
             lambda s: "miniread — 2 feeds, 1 unread" in s
-            and "Example Feed" in s
+            and "All" in s
+            and "Reading" in s
         )
 
         # The first trigger key waits for the second; the macro then opens
@@ -2600,7 +2668,8 @@ def test_pty_fatal_error_restores_terminal_and_prints_diagnostic(
     try:
         proc.wait_for_screen(
             lambda s: "miniread — 2 feeds, 1 unread" in s
-            and "Example Feed" in s
+            and "All" in s
+            and "Reading" in s
         )
         proc.send(":source " + str(hook) + "\r")
         proc.wait_for_screen(lambda s: "crash armed" in s)

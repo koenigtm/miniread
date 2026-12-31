@@ -90,16 +90,33 @@ Show the live help screen for the current screen.
 Open the command prompt.
 .SS Feed list (group buffer)
 Categories are listed in title order with their feeds indented below.
-Each line shows unread counts and the last refresh age
+Categories start collapsed, shown with a
+.B \[u25B8]
+marker and only their aggregate unread counts; expanded categories use
+.B \[u25BE]
+and show their feeds.  Each line shows unread counts and the last
+refresh age
 .RB ( now ,
 .IR Xm ,
 .IR Xh ,
 .IR Xd )
 or a parsing-error indicator such as
 .BR "[feed error]" .
+Hidden feed rows are not selectable, but category unread counts always
+include all their feeds.
 .TP
 .BR j ", " k ", up/down arrows
 Move up/down.
+.TP
+.BR PgDn ", " f
+Page down.
+.TP
+.BR PgUp ", " C-b
+Page up.
+.TP
+.B SPACE
+Collapse or expand the selected category.  On a feed row, toggles the
+feed's parent category and moves the cursor to the category row.
 .TP
 .B ENTER
 Open the selected feed's entry list.

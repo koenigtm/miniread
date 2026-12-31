@@ -57,26 +57,40 @@ quit (`n`).
 ### 2.1 Feed list ("group buffer")
 
 The top-level screen, modelled on slrn's group buffer.  It shows
-categories and, indented below each, their feeds:
+categories and, indented below each, their feeds.  Categories start
+collapsed, so initially only the category rows (with their total unread
+counts) are visible:
 
 ```
-  News                                             128 unread
+▸ News                                             128 unread
+▸ Dev                                                0 unread
+```
+
+`SPACE` toggles the selected category; pressing it on a feed toggles
+that feed's category.  Expanded categories show their feeds indented
+below them:
+
+```
+▾ News                                             128 unread
     Ars Technica                                    64  (2d)
     LWN.net                                         41
-  Dev
-    Go Blog                                         12
-    Python Hacks                                     0
-    [feed error] legacy.example.com                  ?  (fetch error ×7)
+▸ Dev                                                0 unread
 ```
 
 Each line shows the unread count and, in brackets, the last refresh
 age (`now`, `Xm`, `Xh`, `Xd`) or a parsing-error indicator.  Feeds
-with errors are highlighted.  Categories are listed in title order and
-numbered in that order for the `1`–`9` jump keys.
+with errors are highlighted (`[feed error]`).  Categories are listed in
+title order and numbered in that order for the `1`–`9` jump keys; jump
+keys select the category row even when it is collapsed.  Hidden feed
+rows are not selectable, while category unread counts always include
+all their feeds.
 
 | Key    | Action                                            |
 |--------|---------------------------------------------------|
 | `j`/`k`, arrows | move up/down                             |
+| `PgDn`/`f` | page down                                      |
+| `PgUp`/`C-b` | page up                                    |
+| `SPACE` | collapse or expand the selected category (or the selected feed's parent) |
 | `ENTER`| open the selected feed's entry list               |
 | `n`    | jump to next feed with unread articles (wraps)    |
 | `R`    | refresh all feeds (background)                    |

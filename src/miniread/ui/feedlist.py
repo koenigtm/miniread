@@ -1,7 +1,8 @@
 """Feed list ("group buffer") screen for miniread (M5/M8).
 
 Renders categories and their feeds with unread counters, error badges and
-last-check ages, and implements navigation, refresh (background threads),
+last-check ages (categories start collapsed and can be toggled), and
+implements navigation and paging, refresh (background threads),
 catch-up with confirmation, category jumps, reload and feed management:
 add/edit/delete feeds, category create/rename/delete (empty categories
 only), and OPML export.  All mutations run as background jobs; callbacks on
@@ -202,9 +203,12 @@ def format_category_row(
     category: dict[str, Any],
     unread: int,
     width: int,
+    *,
+    expanded: bool = False,
 ) -> ListRow:
     title = str(category.get("title") or "")
-    left = f"  {title}"
+    marker = "▾" if expanded else "▸"
+    left = f"{marker} {title}"
     right = f"{int(unread)} unread"
     return ListRow(align_left_right(left, right, width), curses.A_BOLD)
 
@@ -244,6 +248,13 @@ class FeedListScreen(Screen):
     default_bindings = (
         Binding("up", ("k", "UP"), "Move up"),
         Binding("down", ("j", "DOWN"), "Move down"),
+        Binding("page_up", ("PGUP", "C-b"), "Page up"),
+        Binding("page_down", ("PGDN", "f"), "Page down"),
+        Binding(
+            "toggle_collapse",
+            ("SPACE",),
+            "Collapse or expand the selected category",
+        ),
         Binding("open", ("ENTER",), "Open the selected feed's entry list"),
         Binding("next_unread", ("n",), "Jump to next feed with unread entries"),
         Binding("refresh", ("R",), "Refresh all feeds (background)"),
@@ -273,6 +284,8 @@ class FeedListScreen(Screen):
         self.total_unread = 0
         self.source = "none"
         self.rows: list[FeedListRow] = []
+        self._all_rows: list[FeedListRow] = []
+        self.expanded_categories: set[Any] = set()
         self.list = ScrollableList([])
         self._last_width = -1
         self._server_ok = False
@@ -352,16 +365,45 @@ class FeedListScreen(Screen):
         self.feed_unread = dict(snapshot.feed_unread)
         self.total_unread = int(snapshot.total_unread)
         self.source = snapshot.source
-        self.rows = rows
+        self._all_rows = rows
+        valid_ids = {category.get("id") for category in categories}
+        self.expanded_categories.intersection_update(valid_ids)
+        self.rows = self._visible_rows()
         self._rebuild_items(self._last_width if self._last_width > 0 else 80)
-        if rows:
+        if self.rows:
             if selected is not None:
-                for index, row in enumerate(rows):
+                for index, row in enumerate(self.rows):
                     if row.key == selected:
                         current_cursor = index
                         break
-            current_cursor = max(0, min(current_cursor, len(rows) - 1))
+            current_cursor = max(0, min(current_cursor, len(self.rows) - 1))
             self.list.set_items(self.list.items, cursor=current_cursor)
+        self.app._dirty = True
+
+    def _visible_rows(self) -> list[FeedListRow]:
+        return [
+            row
+            for row in self._all_rows
+            if row.kind == "category"
+            or row.category.get("id") in self.expanded_categories
+        ]
+
+    def _refresh_visible_rows(
+        self, selected_key: tuple[str, Any] | None = None
+    ) -> None:
+        self.rows = self._visible_rows()
+        self._rebuild_items(self._last_width if self._last_width > 0 else 80)
+        cursor = self.list.cursor
+        if selected_key is not None:
+            for index, row in enumerate(self.rows):
+                if row.key == selected_key:
+                    cursor = index
+                    break
+        if self.rows:
+            cursor = max(0, min(cursor, len(self.rows) - 1))
+            self.list.set_items(self.list.items, cursor=cursor)
+        else:
+            self.list.set_items(self.list.items)
         self.app._dirty = True
 
     def _selected_row(self) -> FeedListRow | None:
@@ -395,7 +437,15 @@ class FeedListScreen(Screen):
         for row in self.rows:
             if row.kind == "category":
                 unread = self._category_unread(row.category.get("id"))
-                items.append(format_category_row(row.category, unread, width))
+                items.append(
+                    format_category_row(
+                        row.category,
+                        unread,
+                        width,
+                        expanded=row.category.get("id")
+                        in self.expanded_categories,
+                    )
+                )
             else:
                 assert row.feed is not None
                 unread = int(self.feed_unread.get(_as_int(row.feed.get("id")), 0))
@@ -585,17 +635,23 @@ class FeedListScreen(Screen):
         )
 
     def next_unread(self) -> None:
-        if not self.rows:
+        if not self._all_rows:
             self.app.set_status("No feeds", error=True)
             return
-        count = len(self.rows)
-        start = self.list.cursor
+        selected = self._selected_key()
+        start = 0
+        for index, row in enumerate(self._all_rows):
+            if row.key == selected:
+                start = index
+                break
+        count = len(self._all_rows)
         for step in range(1, count + 1):
             index = (start + step) % count
-            row = self.rows[index]
+            row = self._all_rows[index]
             if row.kind == "feed" and row.feed is not None:
                 if int(self.feed_unread.get(_as_int(row.feed.get("id")), 0)) > 0:
-                    self.list.set_items(self.list.items, cursor=index)
+                    self.expanded_categories.add(row.category.get("id"))
+                    self._refresh_visible_rows(selected_key=row.key)
                     return
         self.app.set_status("No unread feeds")
 
@@ -610,6 +666,17 @@ class FeedListScreen(Screen):
             return
         index, _row = category_rows[number - 1]
         self.list.set_items(self.list.items, cursor=index)
+
+    def toggle_collapse(self) -> None:
+        row = self._selected_row()
+        if row is None:
+            return
+        category_id = row.category.get("id")
+        if category_id in self.expanded_categories:
+            self.expanded_categories.discard(category_id)
+        else:
+            self.expanded_categories.add(category_id)
+        self._refresh_visible_rows(selected_key=("category", category_id))
 
     def refresh_selected_feed(self) -> None:
         row = self._selected_row()
@@ -1468,6 +1535,12 @@ class FeedListScreen(Screen):
             self.list.move(-1)
         elif action == "down":
             self.list.move(1)
+        elif action == "page_up":
+            self.list.page(-1)
+        elif action == "page_down":
+            self.list.page(1)
+        elif action == "toggle_collapse":
+            self.toggle_collapse()
         elif action == "open":
             self.open_selected()
         elif action == "next_unread":

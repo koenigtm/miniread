@@ -359,9 +359,13 @@ def test_align_left_right_and_row_formatting() -> None:
     assert align_left_right("left", "right", 20) == "left           right"
     assert len(align_left_right("A very long left side", "12", 20)) == 20
     cat = format_category_row({"title": "Tech"}, 7, 30)
-    assert cat.text.startswith("  Tech")
+    assert cat.text.startswith("▸ Tech")
     assert cat.text.endswith("7 unread")
     assert cat.attr & 0x20000 or cat.attr  # bold attr is non-zero
+    expanded_cat = format_category_row(
+        {"title": "Tech"}, 7, 30, expanded=True
+    )
+    assert expanded_cat.text.startswith("▾ Tech")
 
     now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
     feed = {
@@ -456,14 +460,86 @@ def test_feedlist_loads_cache_then_server_and_renders_counts_layout() -> None:
         application.render()
         assert frame.header == "miniread — 3 feeds, 8 unread"
         texts = [row.text for row in screen.list.items]
-        # Categories sorted alphabetically (All, Tech), feeds under them.
+        # Categories start collapsed; only category rows are visible.
+        assert [row.kind for row in screen.rows] == ["category", "category"]
+        assert [row.title for row in screen.rows] == ["All", "Tech"]
+        assert texts[0].startswith("▸ All") and texts[0].endswith("8 unread")
+        assert texts[1].startswith("▸ Tech") and texts[1].endswith("0 unread")
+        assert all("Alpha Feed" not in text for text in texts)
+        assert all("Gamma Feed" not in text for text in texts)
+        screen.list.ensure_visible(20)
+        assert screen.status_text().startswith("All — 8 unread")
+
+        # Expanding All reveals its feeds with the old indentation/counts.
+        application.handle_key(Key("SPACE", " "))
+        application.render()
+        texts = [row.text for row in screen.list.items]
         assert [row.kind for row in screen.rows] == [
             "category",
             "feed",
             "feed",
             "category",
-            "feed",
         ]
+        assert [row.title for row in screen.rows] == [
+            "All",
+            "Alpha Feed",
+            "Beta Feed",
+            "Tech",
+        ]
+        # All category shows 5+3=8 unread; Tech 0; no double counting.
+        assert "▾ All" in texts[0] and texts[0].endswith("8 unread")
+        assert "    Alpha Feed" in texts[1] and "(5m)" in texts[1]
+        assert "[feed error] Beta Feed" in texts[2]
+        assert "(fetch error ×2)" in texts[2]
+        assert "▸ Tech" in texts[3] and texts[3].endswith("0 unread")
+    finally:
+        cache.close()
+
+
+def test_feedlist_categories_toggle_collapse_and_preserve_state() -> None:
+    client = FakeClient()
+    application, cache = make_app(client)
+    try:
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        assert [row.title for row in screen.rows] == ["All", "Tech"]
+        assert screen.expanded_categories == set()
+
+        # SPACE expands the selected category and keeps the cursor on it.
+        application.handle_key(Key("SPACE", " "))
+        assert screen.expanded_categories == {1}
+        assert [row.title for row in screen.rows] == [
+            "All",
+            "Alpha Feed",
+            "Beta Feed",
+            "Tech",
+        ]
+        assert screen.rows[screen.list.cursor].title == "All"
+        assert screen.list.items[0].text.startswith("▾ All")
+
+        # SPACE on a feed collapses its parent and selects the category row.
+        application.handle_key(Key("DOWN"))
+        assert screen.rows[screen.list.cursor].title == "Alpha Feed"
+        application.handle_key(Key("SPACE", " "))
+        assert screen.expanded_categories == set()
+        assert [row.title for row in screen.rows] == ["All", "Tech"]
+        assert screen.rows[screen.list.cursor].title == "All"
+        assert screen.list.items[0].text.startswith("▸ All")
+        # Hidden feeds are not selectable and category counts are retained.
+        application.handle_key(Key("DOWN"))
+        assert screen.rows[screen.list.cursor].title == "Tech"
+        assert screen.list.items[0].text.endswith("8 unread")
+        application.handle_key(Key("UP"))
+
+        # Expanded state survives server reloads and snapshot reapplication.
+        application.handle_key(Key("SPACE", " "))
+        application.handle_key(Key("2", "2"))
+        application.handle_key(Key("SPACE", " "))
+        assert screen.expanded_categories == {1, 2}
+        application.handle_key(Key("g", "g"))
+        assert application.wait_for_background(2.0)
+        assert screen.expanded_categories == {1, 2}
         assert [row.title for row in screen.rows] == [
             "All",
             "Alpha Feed",
@@ -471,14 +547,36 @@ def test_feedlist_loads_cache_then_server_and_renders_counts_layout() -> None:
             "Tech",
             "Gamma Feed",
         ]
-        # All category shows 5+3=8 unread; Tech 0; no double counting.
-        assert "  All" in texts[0] and texts[0].endswith("8 unread")
-        assert "    Alpha Feed" in texts[1] and "(5m)" in texts[1]
-        assert "[feed error] Beta Feed" in texts[2]
-        assert "(fetch error ×2)" in texts[2]
-        assert texts[3].endswith("0 unread")
-        # indented feed rows are four spaces vs two for categories
-        assert screen.status_text().startswith("All — 8 unread")
+    finally:
+        cache.close()
+
+
+def test_feedlist_page_scrolling_uses_viewport_height() -> None:
+    client = FakeClient()
+    application, cache = make_app(client)
+    try:
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        screen.expanded_categories.update({1, 2})
+        screen._refresh_visible_rows(selected_key=("category", 1))
+        # Five visible rows with a two-row viewport.
+        screen.list.ensure_visible(2)
+        assert screen.list.cursor == 0
+
+        application.handle_key(Key("PGDN"))
+        assert screen.list.cursor == 2
+        application.handle_key(Key("f", "f"))
+        assert screen.list.cursor == 4
+        application.handle_key(Key("PGUP"))
+        assert screen.list.cursor == 2
+        application.handle_key(Key("C-b"))
+        assert screen.list.cursor == 0
+
+        bindings = {b.action: b.keys for b in FeedListScreen.default_bindings}
+        assert set(bindings["page_down"]) == {"PGDN", "f"}
+        assert set(bindings["page_up"]) == {"PGUP", "C-b"}
+        assert bindings["toggle_collapse"] == ("SPACE",)
     finally:
         cache.close()
 
@@ -490,8 +588,9 @@ def test_navigation_next_unread_enter_and_category_jump() -> None:
         screen = FeedListScreen(application)
         application.push_screen(screen)
         application.wait_for_background(2.0)
-        # cursor starts on category All; n jumps to next feed with unread.
+        # Cursor starts on collapsed All; n expands it to reach the feed.
         application.handle_key(Key("n", "n"))
+        assert 1 in screen.expanded_categories
         assert screen.rows[screen.list.cursor].title == "Alpha Feed"
         application.handle_key(Key("n", "n"))
         # Beta has 3 unread, Gamma has 0, wraps to Alpha.
@@ -566,7 +665,8 @@ def test_refresh_selected_feed_and_g_reload() -> None:
         screen = FeedListScreen(application)
         application.push_screen(screen)
         application.wait_for_background(2.0)
-        # Select Alpha Feed and refresh it.
+        # Expand All, select Alpha Feed and refresh it.
+        application.handle_key(Key("SPACE", " "))
         application.handle_key(Key("DOWN"))
         application.handle_key(Key("r", "r"))
         assert application.wait_for_background(2.0)
@@ -606,6 +706,7 @@ def test_catchup_feed_category_all_with_confirmation() -> None:
         screen = FeedListScreen(application)
         application.push_screen(screen)
         application.wait_for_background(2.0)
+        application.handle_key(Key("SPACE", " "))  # Expand All
         application.handle_key(Key("DOWN"))  # Alpha Feed (id 11)
         application.handle_key(Key("c", "c"))
         assert application.confirm_state is not None
@@ -656,6 +757,7 @@ def test_catchup_confirm_catchup_false_skips_prompt() -> None:
         screen = FeedListScreen(application)
         application.push_screen(screen)
         application.wait_for_background(2.0)
+        application.handle_key(Key("SPACE", " "))
         application.handle_key(Key("DOWN"))
         application.handle_key(Key("c", "c"))
         assert application.confirm_state is None
@@ -681,6 +783,12 @@ def make_loaded(
     screen = FeedListScreen(application)
     application.push_screen(screen)
     assert application.wait_for_background(2.0)
+    # Most feed-management tests operate on feed rows; expand every category
+    # through the real SPACE binding and return to the first category row.
+    for number in range(1, len(screen.categories) + 1):
+        application.handle_key(Key(str(number), str(number)))
+        application.handle_key(Key("SPACE", " "))
+    application.handle_key(Key("1", "1"))
     return application, cache, screen
 
 

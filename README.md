@@ -46,9 +46,10 @@ server.
 
 ## Screens and core interactions
 
-* **Feed list** — categories and feeds with unread counters, like
-  slrn's group buffer.  Refresh individual feeds or everything, jump
-  into a feed, catch up (mark all read).
+* **Feed list** — collapsible categories and feeds with unread
+  counters, like slrn's group buffer (categories start collapsed;
+  `SPACE` toggles).  Refresh individual feeds or everything, jump into
+  a feed, catch up (mark all read).
 * **Entry list** — dense one-line-per-article view with slrn-style
   flags (`N` unread, `*` starred, `-` read), sortable and filterable
   (unread only, starred only, search results).

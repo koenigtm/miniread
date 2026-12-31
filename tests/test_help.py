@@ -104,10 +104,29 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
             "Edit selected feed or rename selected category",
             "Delete selected feed or empty category",
             "Export all feeds as OPML to a file",
+            "Collapse or expand the selected category",
+            "Page up",
+            "Page down",
         ):
             assert fragment in joined
         assert "(M8)" not in joined
-        for key_label in ("1–9", "R", "r", "c", "C", "/", "a", "A", "e", "D", "x", "g"):
+        for key_label in (
+            "1–9",
+            "R",
+            "r",
+            "c",
+            "C",
+            "/",
+            "a",
+            "A",
+            "e",
+            "D",
+            "x",
+            "g",
+            "SPACE",
+            "PGUP",
+            "PGDN",
+        ):
             assert key_label in joined
 
         # q closes the overlay and returns to the parent screen.

@@ -254,7 +254,7 @@ def test_config_keybinding_override_and_live_help(app: App) -> None:
 
         lines = [row.text for row in build_help_lines(custom_app, help_screen.parent)]
         joined = "\n".join(lines)
-        assert "z, ENTER  Refresh all feeds (background)" in joined
+        assert "z, ENTER   Refresh all feeds (background)" in joined
         assert not any(line.strip().startswith("R  Refresh all feeds") for line in lines)
         assert "Global keys" in joined
         assert "Show help for this screen" in joined
