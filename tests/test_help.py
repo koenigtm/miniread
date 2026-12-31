@@ -105,6 +105,7 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
             "Delete selected feed or empty category",
             "Export all feeds as OPML to a file",
             "Collapse or expand the selected category",
+            "Toggle unread only / all categories and feeds",
             "Page up",
             "Page down",
         ):
@@ -112,6 +113,7 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
         assert "(M8)" not in joined
         for key_label in (
             "1–9",
+            "TAB",
             "R",
             "r",
             "c",

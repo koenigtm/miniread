@@ -1295,6 +1295,46 @@ def test_pty_checkpoint5_feed_list_help_entries_refresh_and_quit(
         proc.send("q")
         proc.wait_for(lambda t: "All — 1 unread — ? help, Q quit" in t)
 
+        # TAB toggles unread only / all: read categories are hidden.
+        offset = proc.mark()
+        proc.send("\t")
+        proc.wait_for_screen_since(
+            offset,
+            lambda s: "▸ All" in s
+            and "unread only" in s
+            and "Reading" not in s,
+        )
+        proc.send("\t")
+        proc.wait_for_screen(
+            lambda s: "▸ All" in s
+            and "▸ Reading" in s
+            and "unread only" not in s
+        )
+
+        # ENTER on a category opens that category's entry list.
+        offset = proc.mark()
+        proc.send("\r")
+        proc.wait_for_since(
+            offset,
+            lambda t: "All — unread —" in t
+            and "Example entry one" in t
+            and "Loaded 1 entries from All" in t,
+        )
+        assert any(
+            method == "GET" and path == "/v1/categories/1/entries"
+            for method, path, _query in fake_server.calls
+        )
+        category_query = next(
+            query
+            for method, path, query in fake_server.calls
+            if method == "GET" and path == "/v1/categories/1/entries"
+        )
+        assert "status=unread" in category_query
+        proc.send("q")
+        proc.wait_for(
+            lambda t: "All — 1 unread — ? help, Q quit" in t
+        )
+
         # SPACE expands/collapses the selected category; feeds and badges
         # appear only while it is expanded.
         offset = proc.mark()

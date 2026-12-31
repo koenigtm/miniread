@@ -66,9 +66,12 @@ counts) are visible:
 ▸ Dev                                                0 unread
 ```
 
-`SPACE` toggles the selected category; pressing it on a feed toggles
-that feed's category.  Expanded categories show their feeds indented
-below them:
+`TAB` toggles the view between all categories/feeds and unread only.
+In unread-only view, categories and feeds with no unread entries are
+hidden; the header is marked `unread only` and category totals still
+count all their feeds.  `SPACE` toggles the selected category; pressing
+it on a feed toggles that feed's category.  Expanded categories show
+their feeds indented below them:
 
 ```
 ▾ News                                             128 unread
@@ -91,7 +94,8 @@ all their feeds.
 | `PgDn`/`f` | page down                                      |
 | `PgUp`/`C-b` | page up                                    |
 | `SPACE` | collapse or expand the selected category (or the selected feed's parent) |
-| `ENTER`| open the selected feed's entry list               |
+| `TAB`  | toggle view: unread only ↔ all categories and feeds |
+| `ENTER`| open the selected feed's entry list, or the selected category's entry list |
 | `n`    | jump to next feed with unread articles (wraps)    |
 | `R`    | refresh all feeds (background)                    |
 | `r`    | refresh the selected feed (background)            |

@@ -169,6 +169,10 @@ class FakeClient:
             },
         }
 
+    def category_entries(self, category_id: int, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("category_entries", (category_id, dict(kwargs))))
+        return {"entries": [], "total": 0}
+
     def refresh_all_feeds(self) -> None:
         self.calls.append(("refresh_all", None))
         self.refresh_all_started.set()
@@ -551,6 +555,80 @@ def test_feedlist_categories_toggle_collapse_and_preserve_state() -> None:
         cache.close()
 
 
+def test_feedlist_unread_view_hides_read_categories_and_feeds() -> None:
+    client = FakeClient()
+    application, cache = make_app(client)
+    try:
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        assert screen.view == "all"
+        # Expand both categories so read feeds are visible in the all view.
+        application.handle_key(Key("SPACE", " "))  # All
+        application.handle_key(Key("2", "2"))  # Tech
+        application.handle_key(Key("SPACE", " "))  # Tech
+        assert [row.title for row in screen.rows] == [
+            "All",
+            "Alpha Feed",
+            "Beta Feed",
+            "Tech",
+            "Gamma Feed",
+        ]
+
+        # TAB switches to unread only: Tech (0 unread) and Gamma Feed are
+        # hidden while All and its unread feeds remain.
+        application.handle_key(Key("1", "1"))
+        application.handle_key(Key("TAB", "\t"))
+        assert screen.view == "unread"
+        assert [row.title for row in screen.rows] == [
+            "All",
+            "Alpha Feed",
+            "Beta Feed",
+        ]
+        assert screen.rows[screen.list.cursor].title == "All"
+        assert "unread only" in screen.header_text()
+
+        # TAB again restores all categories and feeds, preserving expansion.
+        application.handle_key(Key("TAB", "\t"))
+        assert screen.view == "all"
+        assert [row.title for row in screen.rows] == [
+            "All",
+            "Alpha Feed",
+            "Beta Feed",
+            "Tech",
+            "Gamma Feed",
+        ]
+        assert screen.expanded_categories == {1, 2}
+
+        # Filtering away the selected read category keeps a valid cursor.
+        application.handle_key(Key("2", "2"))  # Tech category row
+        assert screen.rows[screen.list.cursor].title == "Tech"
+        application.handle_key(Key("TAB", "\t"))
+        assert screen.rows
+        assert screen.list.cursor < len(screen.rows)
+        assert all(row.category["id"] == 1 for row in screen.rows)
+
+        # With no unread feeds at all the unread view is empty but recoverable.
+        client.unreads = {"11": 0, "12": 0, "13": 0}
+        application.handle_key(Key("g", "g"))
+        assert application.wait_for_background(2.0)
+        assert screen.view == "unread"
+        assert screen.rows == []
+        assert "No unread feeds" in screen.status_text()
+        assert "TAB" in screen.status_text()
+        application.handle_key(Key("TAB", "\t"))
+        assert screen.view == "all"
+        assert [row.title for row in screen.rows] == [
+            "All",
+            "Alpha Feed",
+            "Beta Feed",
+            "Tech",
+            "Gamma Feed",
+        ]
+    finally:
+        cache.close()
+
+
 def test_feedlist_page_scrolling_uses_viewport_height() -> None:
     client = FakeClient()
     application, cache = make_app(client)
@@ -617,11 +695,26 @@ def test_navigation_next_unread_enter_and_category_jump() -> None:
         application.wait_for_background(2.0)
         application.handle_key(Key("q", "q"))
         assert application.current is screen
-        # Enter on a category gives a status instead of navigating.
+        # Enter on a category opens that category's entry list.
         application.handle_key(Key("1", "1"))
+        assert screen.rows[screen.list.cursor].title == "All"
         application.handle_key(Key("ENTER"))
+        assert isinstance(application.current, EntryListScreen)
+        category_screen = application.current
+        assert category_screen.source.kind == "category"
+        assert category_screen.source.title == "All"
+        assert category_screen.source.category == {
+            "id": 1,
+            "title": "All",
+        }
+        assert application.wait_for_background(2.0)
+        assert any(
+            name == "category_entries" and args[0] == 1
+            for name, args in client.calls
+        )
+        assert category_screen.header_text().startswith("All — unread —")
+        application.handle_key(Key("q", "q"))
         assert application.current is screen
-        assert "Select a feed" in application.status_line()[0]
     finally:
         cache.close()
 
