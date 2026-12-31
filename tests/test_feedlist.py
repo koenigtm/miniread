@@ -182,6 +182,13 @@ class FakeClient:
     def refresh_feed(self, feed_id: int) -> None:
         self.calls.append(("refresh_feed", feed_id))
 
+    def refresh_category(self, category_id: int) -> None:
+        self.calls.append(("refresh_category", category_id))
+
+    def import_opml(self, xml: str | bytes) -> dict[str, Any]:
+        self.calls.append(("import_opml", xml))
+        return {"message": "Feeds imported successfully"}
+
     def mark_feed_read(self, feed_id: int) -> None:
         self.calls.append(("mark_feed_read", feed_id))
         self.unreads[str(feed_id)] = 0
@@ -610,7 +617,7 @@ def test_feedlist_unread_view_hides_read_categories_and_feeds() -> None:
 
         # With no unread feeds at all the unread view is empty but recoverable.
         client.unreads = {"11": 0, "12": 0, "13": 0}
-        application.handle_key(Key("g", "g"))
+        application.handle_key(Key("L", "L"))
         assert application.wait_for_background(2.0)
         assert screen.view == "unread"
         assert screen.rows == []
@@ -751,13 +758,13 @@ def test_background_refresh_all_shows_spinner_then_updates() -> None:
         cache.close()
 
 
-def test_refresh_selected_feed_and_g_reload() -> None:
+def test_refresh_selected_feed_category_and_reload() -> None:
     client = FakeClient()
     application, cache = make_app(client)
     try:
         screen = FeedListScreen(application)
         application.push_screen(screen)
-        application.wait_for_background(2.0)
+        assert application.wait_for_background(2.0)
         # Expand All, select Alpha Feed and refresh it.
         application.handle_key(Key("SPACE", " "))
         application.handle_key(Key("DOWN"))
@@ -766,15 +773,16 @@ def test_refresh_selected_feed_and_g_reload() -> None:
         assert ("refresh_feed", 11) in client.calls
         assert "Refreshed Alpha Feed" in application.status_line()[0]
 
-        # Selecting a category with r reports an error.
+        # Selecting a category with r refreshes the whole category.
         application.handle_key(Key("UP"))
         application.handle_key(Key("r", "r"))
-        assert application.status_error is True
-        assert "Select a feed to refresh" in application.status_line()[0]
+        assert application.wait_for_background(2.0)
+        assert ("refresh_category", 1) in client.calls
+        assert "Refreshed All" in application.status_line()[0]
 
-        # g reloads from the server.
+        # L (or F5) reloads from the server; g/G are top/bottom now.
         client.calls.clear()
-        application.handle_key(Key("g", "g"))
+        application.handle_key(Key("L", "L"))
         assert application.wait_for_background(2.0)
         assert {c[0] for c in client.calls} >= {
             "categories",
@@ -782,9 +790,17 @@ def test_refresh_selected_feed_and_g_reload() -> None:
             "feed_counters",
         }
         assert "Feed list reloaded" in application.status_line()[0]
+
+        application.handle_key(Key("END"))
+        assert screen.list.cursor == len(screen.rows) - 1
+        application.handle_key(Key("g", "g"))
+        assert screen.list.cursor == 0
+        application.handle_key(Key("G", "G"))
+        assert screen.list.cursor == len(screen.rows) - 1
+        application.handle_key(Key("HOME"))
+        assert screen.list.cursor == 0
     finally:
         cache.close()
-
 
 def test_catchup_feed_category_all_with_confirmation() -> None:
     client = FakeClient()
@@ -1542,7 +1558,7 @@ def test_initial_connection_error_opens_choice_screen_and_cache_fallback() -> No
         assert application.status_line()[0] == "Working from cache"
 
         # Later failures set an error status instead of another modal.
-        application.handle_key(Key("g", "g"))
+        application.handle_key(Key("L", "L"))
         assert application.wait_for_background(2.0)
         assert application.current is screen
         assert application.status_error is True
@@ -1607,6 +1623,86 @@ def test_commands_refresh_and_catchup_on_feedlist() -> None:
         application.execute_command("refresh 12")
         assert application.wait_for_background(2.0)
         assert ("refresh_feed", 12) in client.calls
+    finally:
+        cache.close()
+
+
+def test_feedlist_prev_unread_top_bottom_and_sorting() -> None:
+    client = FakeClient()
+    application, cache = make_app(client)
+    try:
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        application.handle_key(Key("SPACE", " "))  # Expand All
+        # n moves to the next unread feed, p moves back to the previous one.
+        application.handle_key(Key("n", "n"))
+        assert screen.rows[screen.list.cursor].title == "Alpha Feed"
+        application.handle_key(Key("n", "n"))
+        assert screen.rows[screen.list.cursor].title == "Beta Feed"
+        application.handle_key(Key("p", "p"))
+        assert screen.rows[screen.list.cursor].title == "Alpha Feed"
+        application.handle_key(Key("p", "p"))
+        assert screen.rows[screen.list.cursor].title == "Beta Feed"
+
+        # o cycles title -> unread -> checked_at; S reverses direction.
+        assert screen.order == "title"
+        application.handle_key(Key("o", "o"))
+        assert screen.order == "unread"
+        assert screen.direction == "desc"
+        # In the All category Alpha (5 unread) sorts before Beta (3 unread).
+        titles = [
+            row.title
+            for row in screen.rows
+            if row.kind == "feed" and row.category["id"] == 1
+        ]
+        assert titles == ["Alpha Feed", "Beta Feed"]
+        application.handle_key(Key("S", "S"))
+        assert screen.direction == "asc"
+        titles = [
+            row.title
+            for row in screen.rows
+            if row.kind == "feed" and row.category["id"] == 1
+        ]
+        assert titles == ["Beta Feed", "Alpha Feed"]
+        application.handle_key(Key("o", "o"))
+        assert screen.order == "checked_at"
+        assert screen.direction == "desc"
+        titles = [
+            row.title
+            for row in screen.rows
+            if row.kind == "feed" and row.category["id"] == 1
+        ]
+        assert titles == ["Alpha Feed", "Beta Feed"]
+        # :sort changes the order explicitly.
+        application.execute_command("sort title asc")
+        assert screen.order == "title"
+        assert screen.direction == "asc"
+    finally:
+        cache.close()
+
+
+def test_import_opml_via_key_and_command(tmp_path: Path) -> None:
+    client = FakeClient()
+    application, cache = make_app(client)
+    try:
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        opml = tmp_path / "feeds.opml"
+        opml.write_text(client.opml_xml, encoding="utf-8")
+        application.handle_key(Key("i", "i"))
+        assert application.prompt is not None
+        assert application.prompt.label == "Import OPML from: "
+        application.handle_key(Key("C-u"))
+        type_text(application, str(opml))
+        application.handle_key(Key("ENTER"))
+        assert application.wait_for_background(2.0)
+        assert any(
+            name == "import_opml" and value == client.opml_xml
+            for name, value in client.calls
+        )
+        assert "OPML imported from" in application.status_line()[0]
     finally:
         cache.close()
 

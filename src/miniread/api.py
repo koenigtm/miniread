@@ -559,8 +559,16 @@ class Client:
             query=query,
         )
 
-    # -- Export ---------------------------------------------------------
+    # -- Export / Import ------------------------------------------------
 
     def export_opml(self) -> str:
         """GET /v1/export — raw OPML XML document."""
         return self.http.get_text("/v1/export")
+
+    def import_opml(self, xml: str | bytes) -> Any:
+        """POST /v1/import — upload an OPML subscription document."""
+        return self.http.post_raw_json(
+            "/v1/import",
+            xml,
+            content_type="text/xml; charset=utf-8",
+        )

@@ -92,11 +92,14 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
         assert "Feed list" in rows
         for fragment in (
             "Refresh all feeds (background)",
-            "Refresh selected feed (background)",
+            "Refresh selected feed or category (background)",
             "Catch up selected feed or category",
             "Catch up all feeds",
             "Jump to the n-th category",
             "Jump to next feed with unread entries",
+            "Jump to previous feed with unread entries",
+            "Cycle feed sort order",
+            "Reverse feed sort direction",
             "Reload feed list from server",
             "Search across all entries",
             "Add a feed (URL discovery + category)",
@@ -104,6 +107,7 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
             "Edit selected feed or rename selected category",
             "Delete selected feed or empty category",
             "Export all feeds as OPML to a file",
+            "Import feeds from an OPML file",
             "Collapse or expand the selected category",
             "Toggle unread only / all categories and feeds",
             "Page up",
@@ -124,7 +128,15 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
             "e",
             "D",
             "x",
+            "i",
             "g",
+            "G",
+            "p",
+            "o",
+            "S",
+            "F5",
+            "L",
+            "BACKSPACE",
             "SPACE",
             "PGUP",
             "PGDN",
@@ -166,6 +178,10 @@ def test_help_scrolls_with_j_k_arrows_pgup_pgdn_and_clamps() -> None:
         application.handle_key(Key("SPACE"))
         assert help_screen.list.cursor == 11
         application.handle_key(Key("PGUP"))
+        assert help_screen.list.cursor == 6
+        application.handle_key(Key("C-b"))
+        assert help_screen.list.cursor == 1
+        application.handle_key(Key("f", "f"))
         assert help_screen.list.cursor == 6
         application.handle_key(Key("G", "G"))
         assert help_screen.list.cursor == 29

@@ -516,6 +516,31 @@ def test_export_opml_returns_raw_text() -> None:
     assert call["headers"]["X-Auth-Token"] == "unit-test-token"
 
 
+def test_import_opml_posts_raw_xml_and_decodes_json() -> None:
+    xml = fixture_bytes("export.opml")
+    transport = FixtureTransport(
+        {
+            ("POST", "/miniflux/v1/import"): Response(
+                status=201,
+                headers={"Content-Type": "application/json"},
+                body=b'{"message":"Feeds imported successfully"}',
+            )
+        }
+    )
+    client = Client(BASE_URL, "unit-test-token", transport=transport)
+
+    result = client.import_opml(xml)
+
+    assert result == {"message": "Feeds imported successfully"}
+    call = transport.only_call()
+    assert call["method"] == "POST"
+    assert call["path"] == "/miniflux/v1/import"
+    assert call["headers"]["Content-Type"] == "text/xml; charset=utf-8"
+    assert call["headers"]["Accept"] == "application/json"
+    assert call["headers"]["X-Auth-Token"] == "unit-test-token"
+    assert call["body"] == xml
+
+
 def test_client_raises_http_error_for_non_2xx() -> None:
     client, _ = make_client(
         {

@@ -80,7 +80,7 @@ Every screen has single-key commands and the global keys:
 .B Q
 Quit from anywhere.
 .TP
-.B q
+.BR q ", " BACKSPACE
 Leave the current screen (one level back); at the feed list, quit.
 .TP
 .B ?
@@ -89,7 +89,17 @@ Show the live help screen for the current screen.
 .B :
 Open the command prompt.
 .SS Feed list (group buffer)
-Categories are listed in title order with their feeds indented below.
+Categories are listed in title order, with feeds sorted within each
+category according to
+.RB [ "reading" ]
+.I feed_sort_order
+and
+.I feed_sort_direction
+(default title ascending) and indented below.  Feeds can also be
+re-sorted interactively with
+.B o
+and
+.BR S .
 Categories start collapsed, shown with a
 .B \[u25B8]
 marker and only their aggregate unread counts; expanded categories use
@@ -114,6 +124,9 @@ Page down.
 .BR PgUp ", " C-b
 Page up.
 .TP
+.BR g ", " G ", " HOME ", " END
+Top / bottom.
+.TP
 .B SPACE
 Collapse or expand the selected category.  On a feed row, toggles the
 feed's parent category and moves the cursor to the category row.
@@ -128,14 +141,23 @@ header
 Open the selected feed's entry list; on a category row, open the entry
 list for all feeds in that category.
 .TP
-.B n
-Jump to the next feed with unread entries (wraps).
+.BR n ", " p
+Jump to the next / previous feed with unread entries (wraps).
+.TP
+.B o
+Cycle feed sort order:
+.BR title ,
+.BR unread ,
+.BR checked_at .
+.TP
+.B S
+Reverse the feed sort direction.
 .TP
 .B R
 Refresh all feeds in the background.
 .TP
 .B r
-Refresh the selected feed in the background.
+Refresh the selected feed or category in the background.
 .TP
 .B c
 Catch up (mark read) the selected feed, or a category when the cursor
@@ -172,8 +194,18 @@ otherwise cascade-delete the feeds).
 Export all feeds as OPML to a file (prompt defaults to
 .IR ~/miniread.opml ).
 .TP
-.B g
+.B i
+Import feeds from an OPML file (prompt defaults to
+.IR ~/miniread.opml ).
+.TP
+.BR L " or " F5
 Reload the feed list from the server.
+.PP
+.B SPACE
+is reserved for collapsing/expanding categories on the feed list, so
+page down there uses
+.BR PgDn / f
+only (the one intentional page-key asymmetry).
 .SS Entry list (article list)
 One line per entry shows a flag, feed title, date and title.  Flags are
 .B N
@@ -194,13 +226,13 @@ Page down; at the end of the loaded entries, request the next page.
 .BR PgUp ", " C\-b
 Page up.
 .TP
-.BR HOME ", " END
+.BR g ", " G ", " HOME ", " END
 Top / bottom.
 .TP
 .B ENTER
 Open the article in the pager and mark it read.
 .TP
-.BR m ", " r
+.B m
 Toggle read/unread.
 .TP
 .B d
@@ -209,6 +241,12 @@ Mark read and move down (slrn-style catch-up).
 .B C
 Mark all unread entries above the cursor read, leaving the cursor entry
 unchanged.
+.TP
+.B U
+Mark all read entries in the current view unread (asks for confirmation
+unless
+.B confirm_catchup
+is false; no-op in unread-only view).
 .TP
 .BR b ", " *
 Toggle starred.
@@ -245,7 +283,7 @@ Refresh this feed and reload the list.
 .B c
 Catch up all entries in the current view.
 .TP
-.B G
+.B r
 Fetch full content for the cursor entry using the server-side scraper.
 .TP
 .B v
@@ -298,11 +336,21 @@ Top / bottom of article.
 .BR n ", " p
 Next / previous entry in the parent list.
 .TP
+.BR ] ", " [
+Next / previous unread entry (marks the current entry read).
+.TP
+.BR N ", " P
+Next / previous feed with unread entries (replaces the pager and entry
+list).
+.TP
 .B m
 Toggle read/unread.
 .TP
-.B b
+.BR b ", " *
 Toggle starred.
+.TP
+.B /
+Search the parent entry list and return to the filtered list.
 .TP
 .BR 1 "\-" 9
 Select link n; the status line shows its URL and the pager jumps to its
@@ -332,19 +380,27 @@ overrides and
 Scroll with
 .BR j / k ,
 arrows,
-.BR PgUp / PgDn / SPACE ,
+.BR PgUp / C-b
+and
+.BR PgDn / SPACE / f ,
 .BR g / G ,
 or
 .BR HOME / END ;
 .B q
+or
+.B BACKSPACE
 closes the help screen.
 .SH SYNCHRONISATION AND OFFLINE BEHAVIOUR
 Read/unread and starred changes update the server immediately (batched
 where possible, such as a single
 .I PUT /v1/entries
-for catch-up) and update the cache optimistically so the UI never waits
-for a round trip.  Failures are reported on the status line and the row
-reverts.
+for catch-up and bulk mark-unread) and update the cache optimistically
+so the UI never waits for a round trip.  Failures are reported on the
+status line and the row reverts.  Bulk mark-unread
+.RB ( U )
+is the reverse of catch-up and confirms unless
+.B confirm_catchup
+is false.
 .PP
 When the server is unreachable, cached content remains browsable
 read-only and mutations are queued as pending writes.  A later
@@ -365,8 +421,9 @@ Quit miniread.
 .B :help
 Open the help screen.
 .TP
-.BI :refresh " [feed]"
-Refresh all feeds, or the named feed.
+.BI :refresh " [all|feed|category|NAME|ID]"
+Refresh all feeds, the current view, or the named feed or category.
+On the feed list no argument refreshes all feeds.
 .TP
 .BI :catchup " [all|feed|category|NAME|ID]"
 Mark the current view, a feed, a category, or all entries as read.
@@ -375,20 +432,25 @@ Mark the current view, a feed, a category, or all entries as read.
 Server-side full-text search; prompts for text when omitted.
 .TP
 .BI :sort " ORDER [DIR]"
-Set sort order and direction, for example
-.BR ":sort updated_at desc" .
-Orders are
+Set sort order and direction.  On the feed list orders are
+.BR title ,
+.BR unread ,
+and
+.BR checked_at ;
+on the entry list they are
 .BR published_at ,
 .BR updated_at
 (alias
 .BR changed_at ),
 .BR title ,
 and
-.BR unread ;
-directions are
+.BR unread .
+Directions are
 .B asc
 or
-.BR desc .
+.BR desc ;
+for example
+.BR ":sort updated_at desc" .
 .TP
 .B :save\-entry
 Save the current entry to the server-side integration.
@@ -408,6 +470,22 @@ and
 .BR cache .
 Missing files, syntax errors and runtime errors appear as one-line
 status errors rather than crashing the UI.
+.PP
+Command-name tab completion is filtered by the current screen: global
+commands
+.RB ( quit ,
+.BR help ,
+.BR source ,
+.BR browser )
+are always available, while
+.BR search ,
+.BR refresh ,
+.BR catchup ,
+.BR sort ,
+and
+.B save\-entry
+are offered where the active screen (or the parent entry list, for
+article/help) supports them.
 .SH CONFIGURATION
 Configuration is read from, in order of precedence:
 .BR \-c / \-\-config ,
@@ -449,6 +527,8 @@ timeout = 15
 browser = xdg-open %u
 sort_order = published_at
 sort_direction = desc
+feed_sort_order = title
+feed_sort_direction = asc
 entry_page_size = 100
 open_read_on_next_unread = true
 
@@ -478,7 +558,9 @@ Defaults include
 .B http://localhost:8080
 for the server URL, 15 seconds timeout,
 .B published_at
-descending sort, page size 100,
+descending entry sort,
+.B title
+ascending feed sort (within categories), page size 100,
 and
 .BR confirm_catchup=true .
 The browser command falls back to
@@ -655,7 +737,9 @@ disables colours.
 Press
 .B R
 to force a refresh, or
-.B g
+.B L
+(or
+.BR F5 )
 to reload the feed list.
 .TP
 .B external renderer missing output

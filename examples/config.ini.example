@@ -43,6 +43,12 @@ sort_order = published_at
 # Initial sort direction: asc or desc.
 sort_direction = desc
 
+# Initial feed-list ordering within each category: title, unread or
+# checked_at (last refresh time).  Use o / S on the feed list to cycle
+# and reverse this interactively, or :sort ORDER [asc|desc].
+feed_sort_order = title
+feed_sort_direction = asc
+
 # Number of entries fetched per page.
 entry_page_size = 100
 

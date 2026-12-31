@@ -456,6 +456,179 @@ validated with `groff -man -Tutf8 -ww` and `man -l`.
 - [ ] Local filtering rules (client-side kill/keep like slrn scores)
 - [ ] Integration tests in CI with a disposable Miniflux container
 
+## Usage and keybinding consistency review (done 2026-12-31)
+
+*Audit of the default keybindings, command-prompt usage and documented
+workflows, 2026-12-31.  The findings below record the pre-resolution
+state; all improvement topics were implemented, tested and documented
+with the decisions in “Resolved conventions”.*
+
+### Resolved conventions
+
+- **`r` means refresh/refetch/fetch-content everywhere:** feed list
+  `r` refreshes the selected feed or category; entry list `r` fetches
+  full content for the cursor entry; article `r` re-fetches full
+  content.  Read toggling remains `m` only (entry list/article).
+  Feed-list reload moved to `L` (and `F5`).
+- **Top/bottom are uniform:** `g`/`G` with `HOME`/`END` aliases on
+  feed list, entry list, article and help.  The entry list no longer
+  uses `G` for fetch-content; the feed list gained top/bottom.
+- **`q` and `BACKSPACE` both go back:** global back binding on every
+  screen (at the feed list, quit); the duplicate article-only
+  `BACKSPACE` binding was removed.  `Q` still quits anywhere.
+- **Navigation roles are explicit:** feed list `n`/`p` = next/previous
+  unread feed; entry list `n`/`p` = next/previous unread entry and
+  `N`/`P` = next/previous feed with unread entries; article `n`/`p` =
+  next/previous entry, `]`/`[` = direct next/previous unread entry
+  (marking the current entry read), `N`/`P` = next/previous feed with
+  unread entries.  Article `*` aliases star toggle and `/` searches
+  the parent entry list.
+- **Page keys:** help gained `C-b`/`f`; `SPACE` is page down on entry
+  list/article/help but remains collapse/expand on the feed list, the
+  one documented intentional exception.
+- **Feed sorting:** feeds within categories sort by `[reading]
+  feed_sort_order`/`feed_sort_direction` (defaults `title`/`asc`;
+  orders `title`, `unread`, `checked_at`).  Feed list `o` cycles
+  `title → unread → checked_at`, `S` reverses, and `:sort` accepts the
+  feed orders there.
+- **Missing actions added:** feed list category refresh with `r`,
+  previous-unread feed `p`, OPML import via `i` (`POST /v1/import` with
+  raw `text/xml` body), and entry-list bulk mark-unread via `U`
+  (confirmation controlled by `confirm_catchup`; batches `PUT
+  /v1/entries`; no-op in unread-only view).
+- **Commands and completion:** `:refresh` and `:catchup` accept
+  `all|feed|category|NAME|ID` (or empty for the current/default view)
+  consistently on feed list and entry list, with article/help
+  delegating to their parent entry list.  `:sort` is screen-specific.
+  Completion is filtered by `Screen.command_names()`: globals `quit`,
+  `help`, `source`, `browser` everywhere; feed list `search`, `refresh`,
+  `catchup`, `sort`; entry list adds `save-entry`; article/help
+  delegate.
+- **Documentation:** `MANUAL.md`, `README.md`, `miniread.1` and
+  `examples/config.ini.example` were updated from the same final
+  binding/command decisions.
+
+### Default keymap comparison
+
+| Action | Feed list | Entry list | Article | Help |
+|--------|-----------|------------|---------|------|
+| up / down | `k`/`UP`, `j`/`DOWN` | `k`/`UP`, `j`/`DOWN` | `k`/`UP`, `j`/`DOWN` | `k`/`UP`, `j`/`DOWN` |
+| page up | `PGUP`, `C-b` | `PGUP`, `C-b` | `PGUP`, `C-b` | `PGUP` only |
+| page down | `PGDN`, `f` | `PGDN`, `SPACE`, `f` | `PGDN`, `SPACE`, `f` | `PGDN`, `SPACE` only |
+| top | — | `HOME` only | `g`, `HOME` | `g`, `HOME` |
+| bottom | — | `END` only | `G`, `END` | `G`, `END` |
+| open | `ENTER` | `ENTER` | — | — |
+| back | global `q` | global `q` | global `q`, `BACKSPACE` | global `q` |
+| toggle read | — | `m`, `r` | `m` | — |
+| read + down | — | `d` | — | — |
+| mark above read | — | `C` | — | — |
+| toggle star | — | `b`, `*` | `b` | — |
+| next / prev unread | `n` (no previous) | `n` / `p` | only next unread at article end; `n`/`p` are next/prev entry | — |
+| next / prev feed | — | `N` / `P` | — | — |
+| refresh / reload | `R` all, `r` selected feed, `g` reload | `R` current view | — | — |
+| fetch full content | — | `G` | `r` | — |
+| catch up | `c` selected, `C` all | `c` current view | — | — |
+| toggle views | `TAB` unread/all | `TAB` unread/all, `s` starred | — | — |
+| sort | — | `o` cycle, `S` reverse | — | — |
+| search | `/` across all entries | `/` current view | — | — |
+| browser / save | — | `v` / `w` | `v` / `w` | — |
+| links | — | — | `1`–`9` | — |
+| help / command / quit | global `?`, `:`, `Q` | global `?`, `:`, `Q` | global `?`, `:`, `Q` | global `?`, `:`, `Q` |
+
+### Inconsistencies and conflicts
+
+- **`r` has three unrelated meanings:** refresh selected feed (feed
+  list), toggle read/unread as an alias of `m` (entry list), and re-fetch
+  article content (article view).  Reserve `r` for refresh/refetch and
+  keep `m` as the read toggle.
+- **`g`/`G` are overloaded:** `g` is reload in the feed list but top in
+  the article/help screens; `G` is fetch-full-content in the entry list
+  but bottom in article/help.  Top/bottom are missing from the feed list
+  entirely and only `HOME`/`END` work in the entry list, while
+  article/help also accept `g`/`G`.
+- **Fetch full content differs by screen:** `G` in the entry list versus
+  `r` in the article view for the same server-side `fetch-content`
+  action.
+- **Pager navigation does not match the entry list:** `n`/`p` move
+  between arbitrary entries and are described as next/prev entry, while
+  the entry list uses `n`/`p` for next/prev unread.  The pager has no
+  `N`/`P` next/prev-feed action, no direct next/prev-unread keys (only
+  `SPACE` at article end), and no `*` star alias.
+- **`C` is context-dependent bulk mark-read:** catch up all feeds in the
+  feed list versus mark entries above the cursor read in the entry list.
+  Both are broadly "catch up", but the different scopes are easy to
+  confuse; the entry-list view catch-up is `c`.
+- **Page keys are not fully aligned:** help lacks the `C-b` and `f`
+  aliases; feed list cannot use `SPACE` for page down because it
+  collapses/expands categories (reasonable, but worth documenting as an
+  intentional exception rather than silently omitting an alias).
+- **Back is not uniform:** the article view adds `BACKSPACE` to the
+  global `q`, while the feed/entry lists and help only use `q`.
+- **Command arguments are not uniform:** `:refresh [feed]` and
+  `:catchup [all|feed|category|NAME|ID]` are parsed by the feed list,
+  but the entry list and article ignore arguments and act on the current
+  view.  Completion also lists every command on every screen, so
+  `:sort` on the feed list or `:save-entry` there produce unknown-command
+  errors.
+
+### Missing or obviously asymmetric actions
+
+- Feed list has no top/bottom movement at all (only paging).
+- Feed list `n` jumps to the next feed with unread entries, but there is
+  no `p` (or `N`/`P`) for the previous unread feed.
+- Feed list `r` on a category reports "Select a feed to refresh", even
+  though Miniflux has `PUT /v1/categories/{id}/refresh` and
+  `Client.refresh_category` is already used by the entry list's `R`.
+- Article view lacks next/prev-feed (`N`/`P`), despite README.md
+  describing "next feed" as follow-up navigation.
+- Article view lacks the entry-list `*` starred alias and a `/` search
+  binding (search is reachable only through `:search` via the parent
+  screen).
+- Feed management has OPML export (`x`) but no OPML import, although the
+  server exposes `POST /v1/import`.
+- There is no bulk mark-as-unread action; catch-up is one-way, though
+  the entry API supports arbitrary batch status updates.
+- Entry tags/enclosures are already listed as M10 candidates; the
+  keybinding audit adds no duplicate item beyond noting that the entry
+  list's `tags`/`enclosures` fields are currently unused by the UI.
+
+### Possible improvement topics
+
+- [x] Define one cross-screen key convention for top/bottom
+      (`HOME`/`END` everywhere, optionally `g`/`G` everywhere after
+      remapping feed-list reload and entry-list fetch-content), page
+      keys (`PGUP`/`C-b`, `PGDN`/`f`, plus `SPACE` except in the feed
+      list), back (`q`/`BACKSPACE`), and refresh/refetch. — Done:
+      `g`/`G` + `HOME`/`END` everywhere, `r` refresh/refetch/fetch,
+      global `q`/`BACKSPACE`, feed-list reload on `L`/`F5`.
+- [x] Remove the entry-list `r` read-toggle alias (keep `m`) and unify
+      fetch-full-content on `G` in both entry list and article view
+      (or `r` consistently), updating MANUAL, examples, tests and live
+      help expectations together. — Done: kept `m`; unified on `r`
+      (entry list and article), not `G`.
+- [x] Add feed-list `HOME`/`END`, previous-unread-feed `p`, and
+      category refresh with `r`. — Done (plus `g`/`G` top/bottom,
+      feed sorting with `o`/`S`/config/`:sort`, and `i` OPML import).
+- [x] Add article-view `N`/`P` feed switching, `*` star alias, and `/`
+      search; clarify/document `n`/`p` as next/prev entry and direct
+      next-unread behavior. — Done: added `N`/`P`, `*`, `/`, and direct
+      `]`/`[` unread navigation.
+- [x] Add `C-b`/`f` page aliases (and consider `BACKSPACE`) to help. —
+      Done: help has `C-b`/`f`; `BACKSPACE` is the global back alias.
+- [x] Make command arguments consistent across screens (support or
+      reject `:refresh FEED` / `:catchup ...` uniformly) and filter
+      command completion by the current screen. — Done: both screens
+      accept `all|feed|category|NAME|ID` plus empty/current-view
+      defaults; completion is filtered via `Screen.command_names()`.
+- [x] Consider OPML import and bulk mark-unread as later feed-management
+      additions; keep tags/enclosures under M10. — Done: OPML import
+      `i` calls `POST /v1/import`; bulk mark-unread `U` in the entry
+      list; tags/enclosures remain M10.
+- [x] Correct README.md's article-view navigation description ("next
+      feed", "next unread") once the pager keymap is settled, and keep
+      MANUAL.md + miniread.1 generated from the same binding table. —
+      Done: README/MANUAL/miniread.1/example config updated together.
+
 ---
 
 ## Status summary
@@ -582,7 +755,8 @@ parallel once M0 lands.
   - `App` owns screen stack, shared `config`/`client`/`cache`, status and
     modal state.  Workers only call HTTP/client/cache code and enqueue
     results; callbacks run on the main thread.  Global bindings: `?`
-    help, `:` command, `q` back/quit at root, `Q` quit anywhere.  The
+    help, `:` command, `q`/`BACKSPACE` back/quit at root, `Q` quit
+    anywhere.  The
     loop renders after keys and polls with a 100 ms timeout while jobs are
     active (blocking when idle).
   - Default bindings live on `Screen.default_bindings` as
@@ -594,9 +768,12 @@ parallel once M0 lands.
   - `LineEditor`/`InputPrompt` supports UTF-8 insertion, LEFT/RIGHT/HOME/
     END, BACKSPACE/DELETE, `C-u`, UP/DOWN history, TAB command-name
     completion, ENTER submit and ESC cancel.  Commands are `shlex`-split:
-    `:quit`, `:help`, `:refresh [FEED]`, `:catchup [all|feed|category|
-    NAME|ID]`, `:search`, `:sort`, `:save-entry`, `:browser`, and
-    `:source FILE`.
+    `:quit`, `:help`, `:refresh [all|feed|category|NAME|ID]`,
+    `:catchup [all|feed|category|NAME|ID]`, `:search`, `:sort`,
+    `:save-entry`, `:browser`, and `:source FILE`.  Command-name
+    completion is filtered by the active screen's `command_names()`
+    (article/help delegate to their parent entry list; globals
+    `quit`/`help`/`source`/`browser` remain available everywhere).
   - `:source` executes a Python file with `app`, `state` (alias),
     `config`, `client`, `cache` and reports missing/syntax/runtime errors
     as one-line status errors.
@@ -619,18 +796,23 @@ parallel once M0 lands.
 - **Screen behaviour and rendering summary:**
   - Feed list loads cached data synchronously (`(cached)` header), then
     loads categories/feeds/feed counters in background; categories are
-    sorted by title then feeds by title.  Rows show unread counts, age
-    (`now`/`Xm`/`Xh`/`Xd`) or `[feed error]`/`(fetch error ×N)`.
-    Bindings cover navigation, refresh, catch-up, category jumps and
-    management; catch-up uses server mark APIs plus optimistic cache
-    updates.  Initial connection failure opens `ErrorChoiceScreen`
-    (`y` cache fallback, `n`/`Q` quit); later failures are status errors.
+    sorted by title, and feeds within each category by
+    `feed_sort_order`/`feed_sort_direction` (`title`/`asc` by default;
+    `o` cycles `title`/`unread`/`checked_at`, `S` reverses).  Rows show
+    unread counts, age (`now`/`Xm`/`Xh`/`Xd`) or
+    `[feed error]`/`(fetch error ×N)`.  Bindings cover navigation
+    (`g`/`G`/`HOME`/`END`, `n`/`p` unread feeds), refresh (`R`, `r` for
+    feed or category), catch-up, category jumps, management and OPML
+    import/export (`L`/`F5` reloads); catch-up uses server mark APIs
+    plus optimistic cache updates.  Initial connection failure opens
+    `ErrorChoiceScreen` (`y` cache fallback, `n`/`Q` quit); later
+    failures are status errors.
   - Entry list implements flags `N`/`*`/`-`/`d` (read in this session),
     views (`TAB` unread/all, `s` starred, search), sort order/direction,
-    pagination/load-more, per-entry marks, catch-up, content fetch,
-    browser, save, offline cache fallback and pending-write flushing.
-    Long/search views fall back to local cache LIKE/limit/offset when
-    offline.
+    pagination/load-more, per-entry marks, catch-up, bulk mark-unread
+    `U`, content fetch (`r`), browser, save, offline cache fallback and
+    pending-write flushing.  Long/search views fall back to local cache
+    LIKE/limit/offset when offline.
   - Article view renders cached HTML with the stdlib renderer:
     paragraphs/`br`, nested lists/blockquotes, linearised tables,
     preserved `<pre>`, links as `[n]` markers plus numbered footer,
@@ -638,21 +820,24 @@ parallel once M0 lands.
     dropping and tolerant malformed/void-tag parsing.  Optional
     `[rendering] html_renderer` receives HTML on stdin via `/bin/sh -c`;
     non-zero exit/timeout/error falls back to the built-in renderer with
-    a warning.  Pager supports wrapping/reflow, line/page scroll, `n`/`p`,
-    marks/star sync, link selection/jump, browser, background `r` refetch
-    through `fetch_content` and scrape caching without overwriting the
-    server entry content.  `SPACE` at article end advances to the next
-    unread entry per `open_read_on_next_unread`.
+    a warning.  Pager supports wrapping/reflow, line/page scroll, `n`/`p`
+    entry navigation, `]`/`[` direct unread navigation, `N`/`P` feed
+    switching, `/` search, `*` star alias, marks/star sync, link
+    selection/jump, browser, background `r` refetch through
+    `fetch_content` and scrape caching without overwriting the server
+    entry content.  `SPACE` at article end advances to the next unread
+    entry per `open_read_on_next_unread`.
   - Feed management: `Client.discover(url)` posts `POST /v1/discover`;
     `ChoiceState`/`app_choose` is a modal picker; add feed resolves
     categories against a fresh category list, may create a category, and
     rolls back a newly created category only if the following feed
     mutation fails.  Edit sends only changed fields (`No changes` if
     none); category rename/creation use `/v1/categories`; feed/category
-    delete and OPML export (`GET /v1/export` raw XML, prompt default
-    `~/miniread.opml`, parent dirs created) run as background jobs.
-    Cache forget helpers remove feed/entries/pending or detach stale
-    category references.
+    delete and OPML export/import (`GET /v1/export` raw XML and
+    `POST /v1/import` raw `text/xml`, prompt default `~/miniread.opml`,
+    parent dirs created on export) run as background jobs.  Cache forget
+    helpers remove feed/entries/pending or detach stale category
+    references.
 
 - **Miniflux 2.3.1/API quirks:**
   - Entry API has no `updated_at` order; the server name is `changed_at`.
@@ -668,7 +853,8 @@ parallel once M0 lands.
     endpoint (only list/create/update/delete), so verification uses the
     category list.
   - OPML `/v1/export` returns XML, not JSON; the client uses the raw-text
-    request path.
+    request path.  `/v1/import` expects the OPML document as the raw
+    request body (`text/xml; charset=utf-8`) and returns JSON.
   - Live instance state changes as feeds refresh (feed counts and entry
     IDs are not fixed); tests and verification use dynamic counts.
     Live integration tests restore status/star mutations in `finally`.

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from miniread.app import App, Binding
+from miniread.app import GLOBAL_BINDINGS, App, Binding
 from miniread.cache import Cache
 from miniread.config import Config, ConfigError, ReadingConfig, RenderingConfig
 from miniread.http import ApiError, NetworkError
@@ -55,6 +55,19 @@ class FakeFrame:
 
     def resize(self) -> None:
         pass
+
+
+def make_feed(
+    feed_id: int = 11,
+    title: str = "Example Feed",
+    category_id: int = 1,
+    category_title: str = "All",
+) -> dict[str, Any]:
+    return {
+        "id": feed_id,
+        "title": title,
+        "category": {"id": category_id, "title": category_title},
+    }
 
 
 def make_entry(
@@ -582,6 +595,115 @@ def test_next_previous_entry_and_boundaries() -> None:
         cache.close()
 
 
+def test_pager_unread_entry_navigation_and_star_alias() -> None:
+    entries = [
+        make_entry(1, title="One"),
+        make_entry(2, title="Two", status="read"),
+        make_entry(3, title="Three"),
+        make_entry(4, title="Four"),
+    ]
+    app, cache, client = make_app(entries)
+    try:
+        parent = push_entrylist(app, EntrySource.all_source())
+        assert app.wait_for_background(2.0)
+        # Open the third entry directly so the earlier unread entry 1 has not
+        # been visited/auto-marked yet.
+        parent.list.set_items(parent.list.items, cursor=2)
+        app.frame = FakeFrame(rows=24)
+        app.handle_key(Key("ENTER"))
+        assert isinstance(app.current, ArticleScreen)
+        assert app.wait_for_background(3.0)
+        screen = app.current
+        assert screen.entry_id == 3
+
+        # [ jumps back to entry 1, skipping the already-read entry 2.
+        app.handle_key(Key("[", "["))
+        assert screen.entry_id == 1
+        assert parent.list.cursor == 0
+        assert app.wait_for_background(3.0)
+        app.handle_key(Key("[", "["))
+        assert "No previous unread entry" in app.status_line()[0]
+
+        # ] skips the read entries and lands on the next unread entry 4.
+        app.handle_key(Key("]", "]"))
+        assert screen.entry_id == 4
+        assert parent.list.cursor == 3
+
+        # * toggles the star flag just like b.
+        app.handle_key(Key("*", "*"))
+        assert app.wait_for_background(3.0)
+        assert screen.current_entry()["starred"] is True
+        assert client._ref(4)["starred"] is True
+        assert cache.entry(4)["starred"] is True
+    finally:
+        cache.close()
+
+
+def test_pager_search_returns_filtered_entry_list() -> None:
+    entries = [
+        make_entry(1, title="Alpha item"),
+        make_entry(2, title="Beta item"),
+        make_entry(3, status="read", title="Alpha read item"),
+    ]
+    app, cache, _client = make_app(entries)
+    try:
+        parent, screen = open_article(
+            app, FakeFrame(rows=24), source=EntrySource.all_source()
+        )
+        app.handle_key(Key("/", "/"))
+        assert app.prompt is not None
+        for char in "alpha":
+            app.handle_key(Key(char, char))
+        app.handle_key(Key("ENTER"))
+        assert app.prompt is None
+        assert app.current is parent
+        assert screen not in app.screens
+        assert parent.view == "search"
+        assert parent.search == "alpha"
+        assert app.wait_for_background(3.0)
+        assert sorted(entry["id"] for entry in parent.entries) == [1, 3]
+    finally:
+        cache.close()
+
+
+def test_pager_next_and_previous_feed() -> None:
+    entries = [
+        make_entry(1, feed_id=11, feed_title="Example Feed", title="One"),
+        make_entry(2, feed_id=12, feed_title="Other Feed", title="Two"),
+        make_entry(3, feed_id=11, feed_title="Example Feed", title="Three"),
+    ]
+    app, cache, _client = make_app(entries)
+    try:
+        cache.store_categories([{"id": 1, "title": "All"}])
+        cache.store_feeds(
+            [
+                make_feed(11, "Example Feed", 1, "All"),
+                make_feed(12, "Other Feed", 1, "All"),
+            ]
+        )
+        cache.store_entries(entries)
+        parent, screen = open_article(
+            app, FakeFrame(),
+            source=EntrySource.feed_source(make_feed(11, "Example Feed")),
+        )
+        app.handle_key(Key("N", "N"))
+        assert app.wait_for_background(3.0)
+        assert isinstance(app.current, EntryListScreen)
+        new_screen = app.current
+        assert new_screen.source.kind == "feed"
+        assert int(new_screen.source.feed["id"]) == 12
+        # The old entry list and pager were replaced together; back now
+        # returns to whatever was below the old entry list.
+        assert app.screens == [new_screen]
+        app.handle_key(Key("P", "P"))
+        assert app.wait_for_background(3.0)
+        assert isinstance(app.current, EntryListScreen)
+        assert int(app.current.source.feed["id"]) == 11
+        assert len(app.screens) == 1
+    finally:
+        cache.close()
+
+
 # ---------------------------------------------------------------------------
 # Marks / stars synchronisation and rollback
 
@@ -980,13 +1102,26 @@ def test_article_default_bindings_match_manual() -> None:
     assert set(by_action["bottom"]) == {"G", "END"}
     assert by_action["next_entry"] == ("n",)
     assert by_action["prev_entry"] == ("p",)
+    assert by_action["next_unread"] == ("]",)
+    assert by_action["prev_unread"] == ("[",)
+    assert by_action["next_feed"] == ("N",)
+    assert by_action["prev_feed"] == ("P",)
     assert by_action["toggle_read"] == ("m",)
-    assert by_action["toggle_star"] == ("b",)
+    assert set(by_action["toggle_star"]) == {"b", "*"}
+    assert by_action["search"] == ("/",)
     assert by_action["select_link"] == tuple("123456789")
     assert by_action["browser"] == ("v",)
     assert by_action["save"] == ("w",)
     assert by_action["refetch"] == ("r",)
-    assert by_action["back"] == ("BACKSPACE",)
+    assert "back" not in by_action
+
+    app, cache, _client = make_app()
+    try:
+        global_keys = app._keymap("global", GLOBAL_BINDINGS)
+        assert global_keys["q"] == "back"
+        assert global_keys["BACKSPACE"] == "back"
+    finally:
+        cache.close()
 
 
 def test_help_overlay_command_prompt_back_and_global_quit() -> None:
@@ -1011,9 +1146,12 @@ def test_help_overlay_command_prompt_back_and_global_quit() -> None:
         assert "Scroll down one line" in joined
         assert "Select link n" in joined
         assert "1–9" in joined
-        assert "Back to the entry list" in joined
+        assert "Leave this screen (one level back)" in joined
         assert "Save the entry (server-side integration)" in joined
         assert "Re-fetch full content from the original site" in joined
+        assert "Next unread entry" in joined
+        assert "Next feed with unread entries" in joined
+        assert "Search within the entry list" in joined
         # q closes help without losing the article scroll position.
         app.handle_key(Key("q", "q"))
         assert app.current is screen

@@ -243,13 +243,17 @@ class ArticleScreen(Screen):
         Binding("bottom", ("G", "END"), "Bottom of article"),
         Binding("next_entry", ("n",), "Next entry in the list"),
         Binding("prev_entry", ("p",), "Previous entry in the list"),
+        Binding("next_unread", ("]",), "Next unread entry"),
+        Binding("prev_unread", ("[",), "Previous unread entry"),
+        Binding("next_feed", ("N",), "Next feed with unread entries"),
+        Binding("prev_feed", ("P",), "Previous feed with unread entries"),
         Binding("toggle_read", ("m",), "Toggle read/unread"),
-        Binding("toggle_star", ("b",), "Toggle starred"),
+        Binding("toggle_star", ("b", "*"), "Toggle starred"),
+        Binding("search", ("/",), "Search within the entry list"),
         Binding("select_link", tuple("123456789"), "Select link n", label="1–9"),
         Binding("browser", ("v",), "Open current link or entry URL in browser"),
         Binding("save", ("w",), "Save the entry (server-side integration)"),
         Binding("refetch", ("r",), "Re-fetch full content from the original site"),
-        Binding("back", ("BACKSPACE",), "Back to the entry list"),
     )
 
     def __init__(self, app: Any, parent: EntryListScreen) -> None:
@@ -536,6 +540,43 @@ class ArticleScreen(Screen):
         self.app.set_status("No next unread entry")
         return False
 
+    def prev_unread(self) -> bool:
+        entries = getattr(self.parent, "entries", None) or []
+        if not entries:
+            self.app.set_status("No previous unread entry")
+            return False
+        current = self._parent_cursor_index()
+        if current is None:
+            current = int(self.parent.list.cursor)
+        for index in range(current - 1, -1, -1):
+            try:
+                status = str(entries[index].get("status") or "unread")
+            except AttributeError:
+                continue
+            if status != "read":
+                self.parent.list.set_items(self.parent.list.items, cursor=index)
+                self.app.clear_status()
+                self.load_current(mark_read=True, reset_scroll=True)
+                return True
+        self.app.set_status("No previous unread entry")
+        return False
+
+    def prompt_search(self) -> None:
+        parent = self.parent
+        if not isinstance(parent, EntryListScreen):
+            return
+
+        def submit(text: str) -> None:
+            if parent._set_search(text):
+                if self.app.current is self:
+                    self.app.pop_screen()
+
+        self.app.open_prompt(
+            "/",
+            history=parent._search_history,
+            on_submit=submit,
+        )
+
     # -- actions --------------------------------------------------------
     def _scroll_by(self, delta: int) -> None:
         self.scroll = max(0, min(self.scroll + int(delta), self.max_scroll))
@@ -712,6 +753,18 @@ class ArticleScreen(Screen):
             self.move_entry(1)
         elif action == "prev_entry":
             self.move_entry(-1)
+        elif action == "next_unread":
+            self.next_unread()
+        elif action == "prev_unread":
+            self.prev_unread()
+        elif action == "next_feed":
+            if isinstance(self.parent, EntryListScreen):
+                self.parent.next_feed(1)
+        elif action == "prev_feed":
+            if isinstance(self.parent, EntryListScreen):
+                self.parent.next_feed(-1)
+        elif action == "search":
+            self.prompt_search()
         elif action == "toggle_read":
             self.toggle_read()
         elif action == "toggle_star":
@@ -740,6 +793,11 @@ class ArticleScreen(Screen):
         if isinstance(self.parent, EntryListScreen):
             return self.parent.command(name, args)
         return False
+
+    def command_names(self) -> tuple[str, ...]:
+        if isinstance(self.parent, EntryListScreen):
+            return self.parent.command_names()
+        return ()
 
     # -- rendering ------------------------------------------------------
     def header_text(self) -> str:

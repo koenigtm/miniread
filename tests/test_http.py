@@ -183,6 +183,29 @@ def test_http_client_get_text_returns_raw_body_with_xml_accept() -> None:
     assert call["body"] is None
 
 
+def test_http_client_post_raw_json_sends_body_verbatim_and_decodes_json() -> None:
+    opml = (FIXTURES / "export.opml").read_text(encoding="utf-8")
+    transport = RecordingTransport(
+        json_response({"message": "Feeds imported successfully"}, status=201)
+    )
+    client = HttpClient(
+        "http://eber/miniflux", "unit-test-token", transport=transport
+    )
+
+    result = client.post_raw_json(
+        "/v1/import", opml, content_type="text/xml; charset=utf-8"
+    )
+
+    assert result == {"message": "Feeds imported successfully"}
+    call = transport.calls[0]
+    assert call["method"] == "POST"
+    assert call["url"] == "http://eber/miniflux/v1/import"
+    assert call["headers"]["Content-Type"] == "text/xml; charset=utf-8"
+    assert call["headers"]["Accept"] == "application/json"
+    assert call["headers"]["X-Auth-Token"] == "unit-test-token"
+    assert call["body"] == opml.encode("utf-8")
+
+
 def test_http_client_non_2xx_json_error_raises_api_error_with_details() -> None:
     transport = RecordingTransport(
         Response(

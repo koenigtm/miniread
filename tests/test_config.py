@@ -39,6 +39,8 @@ def test_defaults_when_default_config_missing(tmp_path: Path) -> None:
     assert config.reading.browser == DEFAULT_BROWSER == "xdg-open %u"
     assert config.reading.sort_order == "published_at"
     assert config.reading.sort_direction == "desc"
+    assert config.reading.feed_sort_order == "title"
+    assert config.reading.feed_sort_direction == "asc"
     assert config.reading.entry_page_size == 100
     assert config.reading.open_read_on_next_unread is True
     assert config.behaviour.confirm_catchup is True
@@ -73,6 +75,8 @@ def test_parse_all_documented_options(tmp_path: Path) -> None:
         browser = firefox %u
         sort_order = title
         sort_direction = asc
+        feed_sort_order = unread
+        feed_sort_direction = desc
         entry_page_size = 42
         open_read_on_next_unread = false
 
@@ -102,6 +106,8 @@ def test_parse_all_documented_options(tmp_path: Path) -> None:
     assert config.reading.browser == "firefox %u"
     assert config.reading.sort_order == "title"
     assert config.reading.sort_direction == "asc"
+    assert config.reading.feed_sort_order == "unread"
+    assert config.reading.feed_sort_direction == "desc"
     assert config.reading.entry_page_size == 42
     assert config.reading.open_read_on_next_unread is False
     assert config.behaviour.confirm_catchup is False
@@ -476,6 +482,8 @@ def test_cli_empty_url_is_error(tmp_path: Path) -> None:
         ("[reading]\nentry_page_size = -3\n", ">= 1"),
         ("[reading]\nsort_order = author\n", "sort_order"),
         ("[reading]\nsort_direction = up\n", "sort_direction"),
+        ("[reading]\nfeed_sort_order = author\n", "feed_sort_order"),
+        ("[reading]\nfeed_sort_direction = up\n", "feed_sort_direction"),
         ("[reading]\nopen_read_on_next_unread = perhaps\n", "boolean"),
         ("[behaviour]\nconfirm_catchup = maybe\n", "boolean"),
         ("[rendering]\ntext_width = wide\n", "text_width"),

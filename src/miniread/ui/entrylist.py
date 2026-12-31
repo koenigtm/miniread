@@ -192,12 +192,13 @@ class EntryListScreen(Screen):
         Binding("down", ("j", "DOWN"), "Move down"),
         Binding("page_up", ("PGUP", "C-b"), "Page up"),
         Binding("page_down", ("PGDN", "SPACE", "f"), "Page down"),
-        Binding("top", ("HOME",), "Top"),
-        Binding("bottom", ("END",), "Bottom"),
+        Binding("top", ("g", "HOME"), "Top"),
+        Binding("bottom", ("G", "END"), "Bottom"),
         Binding("open", ("ENTER",), "Open the article"),
-        Binding("toggle_read", ("m", "r"), "Toggle read/unread"),
+        Binding("toggle_read", ("m",), "Toggle read/unread"),
         Binding("mark_read_down", ("d",), "Mark read and move down"),
         Binding("mark_above_read", ("C",), "Mark all entries above the cursor read"),
+        Binding("mark_unread_view", ("U",), "Mark all entries in this view unread"),
         Binding("toggle_star", ("b", "*"), "Toggle starred"),
         Binding("next_unread", ("n",), "Next unread entry"),
         Binding("prev_unread", ("p",), "Previous unread entry"),
@@ -210,7 +211,7 @@ class EntryListScreen(Screen):
         Binding("search", ("/",), "Search entries"),
         Binding("refresh", ("R",), "Refresh this feed and reload the list"),
         Binding("catchup", ("c",), "Catch up all entries in this view"),
-        Binding("fetch_content", ("G",), "Fetch full content from the server"),
+        Binding("fetch_content", ("r",), "Fetch full content from the server"),
         Binding("browser", ("v",), "Open the selected entry in the browser"),
         Binding("save", ("w",), "Save the entry (server-side integration)"),
     )
@@ -905,6 +906,136 @@ class EntryListScreen(Screen):
             on_error=on_error,
         )
 
+    def request_mark_unread_view(self) -> None:
+        if not self.entries:
+            self.app.set_status("No entries", error=True)
+            return
+        if self.view == "unread":
+            self.app.set_status("No read entries in view")
+            return
+        label = self._view_label()
+        self.app.request_confirm(
+            f"Mark all entries in {self.source.title} ({label}) unread?",
+            self._mark_unread_view,
+        )
+
+    def _cached_read_ids(self) -> list[int]:
+        if self.view == "unread":
+            return []
+        cache = self.app.cache
+        filters: dict[str, Any] = {
+            "status": "read",
+            "order": "published_at",
+            "direction": self.direction,
+            "feed_id": self._source_filters().get("feed_id"),
+            "category_id": self._source_filters().get("category_id"),
+            "starred": True if self.view == "starred" else None,
+            "search": self.search or None,
+        }
+        try:
+            rows = cache.entries(**filters)
+        except Exception:
+            return []
+        return [int(entry["id"]) for entry in rows]
+
+    def _fetch_read_ids(self) -> list[int]:
+        if self.view == "unread":
+            return []
+        ids: list[int] = []
+        offset = 0
+        while True:
+            page = self._server_fetch(
+                offset=offset, limit=1000, status_override="read"
+            )
+            batch = page.get("entries") or []
+            if not batch:
+                break
+            ids.extend(int(entry["id"]) for entry in batch)
+            offset += len(batch)
+            total = int(page.get("total") or 0)
+            if offset >= total or len(batch) < 1000:
+                break
+        return ids
+
+    def _mark_local_unread(self, ids: Sequence[int]) -> None:
+        wanted = {int(entry_id) for entry_id in ids}
+        for entry in self.entries:
+            try:
+                if int(entry.get("id")) in wanted:
+                    entry["status"] = "unread"
+            except (TypeError, ValueError):
+                continue
+        self._session_read.difference_update(wanted)
+        self._rebuild_items(self._last_width if self._last_width > 0 else 80)
+
+    def _mark_unread_view(self) -> None:
+        cache = self.app.cache
+        cached_ids = self._cached_read_ids()
+        if self.offline:
+            if not cached_ids:
+                self.app.set_status("No read entries in view")
+                return
+            cache.set_entries_status(cached_ids, "unread", queue=True)
+            self._mark_local_unread(cached_ids)
+            self.offline = True
+            self._from_cache = True
+            self.app.set_status(
+                f"Offline — queued {len(cached_ids)} mark-unread change(s)"
+            )
+            return
+
+        client = self.app.client
+        generation = self._generation
+
+        def work() -> dict[str, Any] | None:
+            ids = self._fetch_read_ids()
+            if not ids:
+                return None
+            for start in range(0, len(ids), 1000):
+                client.set_entries_status(ids[start : start + 1000], "unread")
+            cache.set_entries_status(ids, "unread", queue=False)
+            page = self._server_fetch(offset=0, limit=self.page_size)
+            cache.store_entry_page(page)
+            return {"count": len(ids), "page": page}
+
+        def on_success(result: dict[str, Any] | None) -> None:
+            if generation != self._generation:
+                return
+            if result is None:
+                self.app.set_status("No read entries in view")
+                return
+            self._apply_server_page(result["page"])
+            self.app.set_status(
+                f"Marked {result['count']} entries unread in {self.source.title}"
+            )
+
+        def on_error(error: BaseException) -> None:
+            if generation != self._generation:
+                return
+            message = _error_text(error)
+            if isinstance(error, NetworkError):
+                if cached_ids:
+                    cache.set_entries_status(cached_ids, "unread", queue=True)
+                    self._mark_local_unread(cached_ids)
+                self.offline = True
+                self._from_cache = True
+                self.app.set_status(
+                    f"Offline — queued {len(cached_ids)} mark-unread change(s)",
+                    error=True,
+                )
+                return
+            self.app.set_status(
+                f"Mark unread failed: {message}", error=True
+            )
+
+        self.app.start_background(
+            self._next_job_name("entrylist_mark_unread"),
+            f"Marking {self.source.title} unread…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
     def toggle_star_cursor(self) -> None:
         entry = self._entry_at_cursor()
         if entry is None:
@@ -984,8 +1115,16 @@ class EntryListScreen(Screen):
             )
             screen = EntryListScreen(self.app, new_source)
             screen.view = "unread"
-            self.app.replace_screen(screen)
-            self.app.set_status(
+            app = self.app
+            if app.current is not self and self in app.screens:
+                # Called from a child screen such as the article pager:
+                # replace the child and this entry list together so back
+                # returns to the feed list rather than the old feed view.
+                while app.screens and app.screens[-1] is not self:
+                    popped = app.screens.pop()
+                    popped.on_leave()
+            app.replace_screen(screen)
+            app.set_status(
                 f"{feed.get('title') or feed_id} — "
                 f"{int(counts.get(feed_id, 0))} unread"
             )
@@ -1039,51 +1178,6 @@ class EntryListScreen(Screen):
             "/",
             history=self._search_history,
             on_submit=submit,
-        )
-
-    def refresh_view(self) -> None:
-        client = self.app.client
-        cache = self.app.cache
-        generation = self._generation
-
-        def work() -> dict[str, Any]:
-            if self.source.kind == "feed" and self.source.feed is not None:
-                client.refresh_feed(int(self.source.feed.get("id")))
-            elif (
-                self.source.kind == "category"
-                and self.source.category is not None
-                and hasattr(client, "refresh_category")
-            ):
-                client.refresh_category(int(self.source.category.get("id")))
-            else:
-                client.refresh_all_feeds()
-            page = self._server_fetch(offset=0, limit=self.page_size)
-            cache.store_entry_page(page)
-            return page
-
-        def on_success(page: dict[str, Any]) -> None:
-            if generation != self._generation:
-                return
-            self._apply_server_page(page)
-            self.app.set_status(
-                f"Refreshed {self.source.title} — {len(self.entries)} entries"
-            )
-            if cache.pending_count():
-                self.app.flush_pending_writes()
-
-        def on_error(error: BaseException) -> None:
-            if generation != self._generation:
-                return
-            self.app.set_status(
-                f"Refresh failed: {_error_text(error)}", error=True
-            )
-
-        self.app.start_background(
-            self._next_job_name("entrylist_refresh"),
-            f"Refreshing {self.source.title}…",
-            work,
-            on_success=on_success,
-            on_error=on_error,
         )
 
     def _cached_unread_ids(self) -> list[int]:
@@ -1332,6 +1426,168 @@ class EntryListScreen(Screen):
     def save_cursor(self) -> None:
         self.save_entry(self._entry_at_cursor())
 
+    def _resolve_feed(self, spec: str) -> dict[str, Any] | None:
+        text = spec.strip()
+        if not text:
+            return None
+        try:
+            feeds = [dict(feed) for feed in self.app.cache.feeds()]
+        except Exception:
+            feeds = []
+        if text.isdigit():
+            wanted = int(text)
+            for feed in feeds:
+                try:
+                    if int(feed.get("id")) == wanted:
+                        return feed
+                except (TypeError, ValueError):
+                    continue
+        lowered = text.casefold()
+        for feed in feeds:
+            if str(feed.get("title") or "").casefold() == lowered:
+                return feed
+        for feed in feeds:
+            if lowered in str(feed.get("title") or "").casefold():
+                return feed
+        return None
+
+    def _resolve_category(self, spec: str) -> dict[str, Any] | None:
+        text = spec.strip()
+        if not text:
+            return None
+        try:
+            categories = [dict(category) for category in self.app.cache.categories()]
+        except Exception:
+            categories = []
+        if text.isdigit():
+            wanted = int(text)
+            for category in categories:
+                try:
+                    if int(category.get("id")) == wanted:
+                        return category
+                except (TypeError, ValueError):
+                    continue
+        lowered = text.casefold()
+        for category in categories:
+            if str(category.get("title") or "").casefold() == lowered:
+                return category
+        for category in categories:
+            if lowered in str(category.get("title") or "").casefold():
+                return category
+        return None
+
+    def _refresh_target(self) -> tuple[str, int | None, str]:
+        if self.source.kind == "feed" and self.source.feed is not None:
+            return ("feed", int(self.source.feed.get("id")), self.source.title)
+        if self.source.kind == "category" and self.source.category is not None:
+            return (
+                "category",
+                int(self.source.category.get("id")),
+                self.source.title,
+            )
+        return ("all", None, self.source.title or "all feeds")
+
+    def refresh_view(
+        self,
+        target: tuple[str, int | None, str] | None = None,
+    ) -> None:
+        client = self.app.client
+        cache = self.app.cache
+        generation = self._generation
+        kind, target_id, label = target or self._refresh_target()
+
+        def work() -> dict[str, Any]:
+            if kind == "feed" and target_id is not None:
+                client.refresh_feed(int(target_id))
+            elif kind == "category" and target_id is not None:
+                client.refresh_category(int(target_id))
+            else:
+                client.refresh_all_feeds()
+            page = self._server_fetch(offset=0, limit=self.page_size)
+            cache.store_entry_page(page)
+            return page
+
+        def on_success(page: dict[str, Any]) -> None:
+            if generation != self._generation:
+                return
+            self._apply_server_page(page)
+            self.app.set_status(
+                f"Refreshed {label} — {len(self.entries)} entries"
+            )
+            if cache.pending_count():
+                self.app.flush_pending_writes()
+
+        def on_error(error: BaseException) -> None:
+            if generation != self._generation:
+                return
+            self.app.set_status(
+                f"Refresh failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            self._next_job_name("entrylist_refresh"),
+            f"Refreshing {label}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def request_catchup_target(
+        self, kind: str, target_id: int | None, title: str
+    ) -> None:
+        self.app.request_confirm(
+            f"Catch up {kind} {title!r}?",
+            lambda: self._catchup_target(kind, target_id, title),
+        )
+
+    def _catchup_target(
+        self, kind: str, target_id: int | None, title: str
+    ) -> None:
+        client = self.app.client
+        cache = self.app.cache
+        generation = self._generation
+
+        def work() -> dict[str, Any]:
+            if kind == "feed" and target_id is not None:
+                cached = cache.entries(feed_id=int(target_id), status="unread")
+                client.mark_feed_read(int(target_id))
+            elif kind == "category" and target_id is not None:
+                cached = cache.entries(
+                    category_id=int(target_id), status="unread"
+                )
+                client.mark_category_read(int(target_id))
+            else:
+                cached = cache.entries(status="unread")
+                me = client.me()
+                client.mark_user_as_read(int(me["id"]))
+            cache.set_entries_status(
+                [int(entry["id"]) for entry in cached], "read", queue=False
+            )
+            page = self._server_fetch(offset=0, limit=self.page_size)
+            cache.store_entry_page(page)
+            return page
+
+        def on_success(page: dict[str, Any]) -> None:
+            if generation != self._generation:
+                return
+            self._apply_server_page(page)
+            self.app.set_status(f"Caught up {title}")
+
+        def on_error(error: BaseException) -> None:
+            if generation != self._generation:
+                return
+            self.app.set_status(
+                f"Catch up {title} failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            self._next_job_name(f"entrylist_catchup_{kind}"),
+            f"Catching up {title}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
     def _command_sort(self, args: str) -> None:
         parts = args.split()
         if not parts:
@@ -1398,6 +1654,8 @@ class EntryListScreen(Screen):
             self.mark_read_down()
         elif action == "mark_above_read":
             self.mark_above_read()
+        elif action == "mark_unread_view":
+            self.request_mark_unread_view()
         elif action == "toggle_star":
             self.toggle_star_cursor()
         elif action == "next_unread":
@@ -1432,12 +1690,113 @@ class EntryListScreen(Screen):
             return False
         return True
 
+    def command_names(self) -> tuple[str, ...]:
+        return ("search", "refresh", "catchup", "sort", "save-entry")
+
     def command(self, name: str, args: str) -> bool:
         if name == "refresh":
-            self.refresh_view()
+            arg = args.strip()
+            if not arg:
+                self.refresh_view()
+                return True
+            lowered = arg.casefold()
+            if lowered == "all":
+                self.refresh_view(("all", None, "all feeds"))
+                return True
+            if lowered == "feed":
+                if self.source.kind != "feed" or self.source.feed is None:
+                    self.app.set_status(
+                        "refresh: current view is not a feed", error=True
+                    )
+                    return True
+                self.refresh_view()
+                return True
+            if lowered == "category":
+                if (
+                    self.source.kind != "category"
+                    or self.source.category is None
+                ):
+                    self.app.set_status(
+                        "refresh: current view is not a category", error=True
+                    )
+                    return True
+                self.refresh_view()
+                return True
+            feed = self._resolve_feed(arg)
+            if feed is not None:
+                try:
+                    feed_id = int(feed.get("id"))
+                except (TypeError, ValueError):
+                    feed_id = None
+                if feed_id is not None:
+                    title = str(feed.get("title") or feed_id)
+                    self.refresh_view(("feed", feed_id, title))
+                    return True
+            category = self._resolve_category(arg)
+            if category is not None:
+                try:
+                    category_id = int(category.get("id"))
+                except (TypeError, ValueError):
+                    category_id = None
+                if category_id is not None:
+                    title = str(category.get("title") or category_id)
+                    self.refresh_view(("category", category_id, title))
+                    return True
+            self.app.set_status(
+                f"refresh: feed or category not found: {args}", error=True
+            )
             return True
         if name == "catchup":
-            self.request_catchup_view()
+            arg = args.strip()
+            if not arg:
+                self.request_catchup_view()
+                return True
+            lowered = arg.casefold()
+            if lowered == "all":
+                self.request_catchup_target("all", None, "all feeds")
+                return True
+            if lowered == "feed":
+                if self.source.kind != "feed" or self.source.feed is None:
+                    self.app.set_status(
+                        "catchup: current view is not a feed", error=True
+                    )
+                    return True
+                self.request_catchup_view()
+                return True
+            if lowered == "category":
+                if (
+                    self.source.kind != "category"
+                    or self.source.category is None
+                ):
+                    self.app.set_status(
+                        "catchup: current view is not a category", error=True
+                    )
+                    return True
+                self.request_catchup_view()
+                return True
+            feed = self._resolve_feed(arg)
+            if feed is not None:
+                try:
+                    feed_id = int(feed.get("id"))
+                except (TypeError, ValueError):
+                    feed_id = None
+                if feed_id is not None:
+                    title = str(feed.get("title") or feed_id)
+                    self.request_catchup_target("feed", feed_id, title)
+                    return True
+            category = self._resolve_category(arg)
+            if category is not None:
+                try:
+                    category_id = int(category.get("id"))
+                except (TypeError, ValueError):
+                    category_id = None
+                if category_id is not None:
+                    title = str(category.get("title") or category_id)
+                    self.request_catchup_target(
+                        "category", category_id, title
+                    )
+                    return True
+            self.app.set_status(f"catchup: not found: {arg}", error=True)
             return True
         if name == "search":
             if args.strip():

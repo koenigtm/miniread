@@ -320,6 +320,7 @@ class HttpClient:
         | None = None,
         json_body: Any = None,
         has_json_body: bool | None = None,
+        raw_body: bytes | str | None = None,
         headers: Mapping[str, str] | None = None,
         accept: str = "application/json",
     ) -> Response:
@@ -334,21 +335,31 @@ class HttpClient:
         if encoded_query:
             url = f"{url}?{encoded_query}"
 
-        if has_json_body is None:
-            has_json_body = json_body is not None
-        body: bytes | None
-        if has_json_body:
-            body = json.dumps(
-                json_body,
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ).encode("utf-8")
+        if raw_body is not None:
+            if has_json_body:
+                raise ValueError("raw_body and json_body are mutually exclusive")
+            body = (
+                raw_body.encode("utf-8")
+                if isinstance(raw_body, str)
+                else bytes(raw_body)
+            )
+            has_body = True
         else:
-            body = None
+            if has_json_body is None:
+                has_json_body = json_body is not None
+            has_body = bool(has_json_body)
+            if has_body:
+                body = json.dumps(
+                    json_body,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            else:
+                body = None
 
         request_headers = self._headers(
             headers,
-            has_body=has_json_body,
+            has_body=has_body,
             accept=accept,
         )
         response = self.transport(
@@ -394,6 +405,7 @@ class HttpClient:
         | None = None,
         json_body: Any = None,
         has_json_body: bool | None = None,
+        raw_body: bytes | str | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> Any:
         """Send a request and decode its JSON response body.
@@ -407,6 +419,7 @@ class HttpClient:
             query=query,
             json_body=json_body,
             has_json_body=has_json_body,
+            raw_body=raw_body,
             headers=headers,
         )
         try:
@@ -497,6 +510,29 @@ class HttpClient:
             json_body=json_body,
             has_json_body=json_body is not None,
             headers=headers,
+        )
+
+    def post_raw_json(
+        self,
+        path: str,
+        raw_body: bytes | str,
+        *,
+        content_type: str = "application/octet-stream",
+        query: Mapping[str, object]
+        | Sequence[tuple[str, object]]
+        | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """POST a raw (non-JSON-encoded) body and decode the JSON response."""
+        request_headers = {"Content-Type": content_type}
+        if headers:
+            request_headers.update(headers)
+        return self.request_json(
+            "POST",
+            path,
+            query=query,
+            raw_body=raw_body,
+            headers=request_headers,
         )
 
     def put_json(

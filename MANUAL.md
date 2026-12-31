@@ -50,7 +50,7 @@ quit (`n`).
 | Key | Action                                    |
 |-----|-------------------------------------------|
 | `Q` | quit from anywhere                        |
-| `q` | leave the current screen (one level back) |
+| `q`, `BACKSPACE` | leave the current screen (one level back); at the feed list, quit |
 
 ## 2. Screens
 
@@ -84,21 +84,26 @@ Each line shows the unread count and, in brackets, the last refresh
 age (`now`, `Xm`, `Xh`, `Xd`) or a parsing-error indicator.  Feeds
 with errors are highlighted (`[feed error]`).  Categories are listed in
 title order and numbered in that order for the `1`–`9` jump keys; jump
-keys select the category row even when it is collapsed.  Hidden feed
-rows are not selectable, while category unread counts always include
-all their feeds.
+keys select the category row even when it is collapsed.  Feeds within
+each category are sorted by `[reading] feed_sort_order` (default
+`title`, ascending; see §5) and can be re-sorted interactively with
+`o` and `S`.  Hidden feed rows are not selectable, while category
+unread counts always include all their feeds.
 
 | Key    | Action                                            |
 |--------|---------------------------------------------------|
 | `j`/`k`, arrows | move up/down                             |
 | `PgDn`/`f` | page down                                      |
 | `PgUp`/`C-b` | page up                                    |
+| `g`/`G`, `HOME`/`END` | top / bottom                       |
 | `SPACE` | collapse or expand the selected category (or the selected feed's parent) |
 | `TAB`  | toggle view: unread only ↔ all categories and feeds |
 | `ENTER`| open the selected feed's entry list, or the selected category's entry list |
-| `n`    | jump to next feed with unread articles (wraps)    |
+| `n` / `p` | jump to next / previous feed with unread articles (wraps) |
+| `o`    | cycle feed sort order: `title` → `unread` → `checked_at` |
+| `S`    | reverse feed sort direction                       |
 | `R`    | refresh all feeds (background)                    |
-| `r`    | refresh the selected feed (background)            |
+| `r`    | refresh the selected feed or category (background) |
 | `c`    | catch up: mark feed (or category with cursor on one) as read |
 | `C`    | catch up everything                               |
 | `1`–`9`| jump to the n-th category                         |
@@ -108,12 +113,16 @@ all their feeds.
 | `e`    | edit the selected feed's title/category on the server; on a category row, rename it |
 | `D`    | delete the selected feed (always asks for confirmation); on a category row, delete it — only when it has no feeds (the server would cascade-delete the feeds with it) |
 | `x`    | export all feeds as OPML to a file (default `~/miniread.opml`) |
-| `g`    | reload feed list from server                      |
+| `i`    | import feeds from an OPML file (default `~/miniread.opml`) |
+| `L` or `F5` | reload feed list from server                 |
 | `?`    | help                                              |
 | `:`    | command prompt                                    |
 
-Catch-up confirmations can be skipped with `[behaviour]
-confirm_catchup = false`; deletes always ask for confirmation.
+`SPACE` is reserved for expanding/collapsing categories in the feed
+list, so page down uses `PgDn`/`f` there (the one intentional page-key
+asymmetry across screens).  Catch-up and bulk mark-unread confirmations
+can be skipped with `[behaviour] confirm_catchup = false`; deletes
+always ask for confirmation.
 
 ### 2.2 Entry list ("article list")
 
@@ -136,11 +145,12 @@ current view, sort order and position, e.g.
 | `j`/`k`, arrows| move up/down                                 |
 | `PgDn`/`SPACE`/`f` | page down (loads the next page at the end) |
 | `PgUp`/`C-b`   | page up                                      |
-| `HOME`/`END`   | top / bottom                                 |
+| `g`/`G`, `HOME`/`END` | top / bottom                          |
 | `ENTER`        | open the article (article view, marks it read)|
-| `m` or `r`     | toggle read/unread                           |
+| `m`            | toggle read/unread                           |
 | `d`            | mark read and move down (slrn-style catch-up)|
 | `C`            | mark all unread entries above the cursor read (cursor entry unchanged) |
+| `U`            | mark all read entries in this view unread (asks for confirmation; no-op in unread-only view) |
 | `b` or `*`     | toggle starred                               |
 | `n` / `p`      | next / previous unread entry                 |
 | `N` / `P`      | next / previous feed (with unread)           |
@@ -151,10 +161,10 @@ current view, sort order and position, e.g.
 | `/`            | search within the current view (server-side, cache fallback) |
 | `R`            | refresh this feed and reload the list        |
 | `c`            | catch up all entries in this view            |
-| `G`            | fetch full content of entry from original site (server-side scraper) |
+| `r`            | fetch full content of entry from original site (server-side scraper) |
 | `v`            | open the selected entry's URL in the browser |
 | `w`            | save the entry to a third-party service (server-side "save") |
-| `q`            | back to the feed list                        |
+| `q`, `BACKSPACE` | back to the feed list                      |
 | `?`, `:`       | help / command prompt                        |
 
 Sort order names are canonical and user-facing: `published_at`,
@@ -185,8 +195,11 @@ title, feed and date.
 | `j`/`k`          | scroll one line                            |
 | `g`/`G`, `HOME`/`END` | top / bottom                          |
 | `n` / `p`        | next / previous entry in the list          |
-| `m`              | toggle read                                |
-| `b`              | toggle starred                             |
+| `]` / `[`        | next / previous unread entry (marks the current entry read) |
+| `N` / `P`        | next / previous feed with unread entries (replaces the pager and entry list) |
+| `m`              | toggle read/unread                         |
+| `b` or `*`       | toggle starred                             |
+| `/`              | search the parent entry list (returns to the filtered list) |
 | `1`–`9`          | select link *n* (status line shows its URL)|
 | `v`              | open the current link in the browser (the entry's URL if no link is selected) |
 | `w`              | save the current article to a third-party service (server-side "save") |
@@ -194,17 +207,20 @@ title, feed and date.
 | `q`, `BACKSPACE` | back to the entry list                     |
 | `?`, `:`         | help / command prompt                      |
 
-Opening an article marks it read.  If `reading.open_read_on_next_unread`
-is true, paging past the end of the article advances to the next unread
-entry.  Scraped full content is cached and re-rendered on resize without
-a new request; fetching does not overwrite the server's entry content.
+Opening an article marks it read.  `n`/`p` and `]`/`[` move within the
+parent entry list; `N`/`P` switch to the next/previous feed that has
+unread entries.  If `reading.open_read_on_next_unread` is true, paging
+past the end of the article also advances to the next unread entry.
+Scraped full content is cached and re-rendered on resize without a new
+request; fetching does not overwrite the server's entry content.
 
 ### 2.4 Help screen
 
 `?` on any screen lists the keybindings in effect there, in a
-scrollable pane (`j`/`k`, arrows, `PgUp`/`PgDn`/`SPACE`, `g`/`G`,
-`HOME`/`END`; `q` closes).  It is generated from the live keymap, so
-`[keybindings]` overrides and `[macros]` always appear correctly.
+scrollable pane (`j`/`k`, arrows, `PgUp`/`C-b` and `PgDn`/`SPACE`/`f`,
+`g`/`G`, `HOME`/`END`; `q` or `BACKSPACE` closes).  It is generated
+from the live keymap, so `[keybindings]` overrides and `[macros]`
+always appear correctly.
 
 ## 3. Marks, flags and synchronisation
 
@@ -221,8 +237,11 @@ scrollable pane (`j`/`k`, arrows, `PgUp`/`PgDn`/`SPACE`, `g`/`G`,
   GET followed by the bookmark toggle only when the server differs),
   and successfully synced rows are removed.  A failed mutation during
   an offline session remains pending for the next reconnect.
-* Feed and category mutations (add/edit/delete, OPML export, discovery)
-  run as background jobs so the UI stays responsive.
+* Bulk mark-unread (`U` in the entry list) is the reverse of catch-up:
+  it finds read entries in the current view, confirms (unless
+  `confirm_catchup = false`) and updates them in batches of up to 1000.
+* Feed and category mutations (add/edit/delete, OPML export/import,
+  discovery) run as background jobs so the UI stays responsive.
 
 ## 4. The command prompt
 
@@ -233,13 +252,21 @@ for command names, `shlex` quoting).  Useful commands:
 |--------------------|-------------------------------------------|
 | `:quit`            | quit                                      |
 | `:help`            | open the help screen                      |
-| `:refresh [feed]`  | refresh all or the named feed             |
-| `:catchup [all|feed|category|NAME|ID]` | mark current view/feed/category as read |
+| `:refresh [all|feed|category|NAME|ID]` | refresh all feeds, the current view, or a named feed/category (feed list: no argument refreshes all) |
+| `:catchup [all|feed|category|NAME|ID]` | mark the current view, a named feed/category, or all entries as read |
 | `:search [TEXT]`   | server-side full-text search (prompts if TEXT omitted) |
-| `:sort ORDER [DIR]` | e.g. `:sort updated_at desc` (`published_at`, `updated_at`/`changed_at`, `title`, `unread`; `asc`/`desc`) |
-| `:save-entry`      | server-side save to integration           |
+| `:sort ORDER [DIR]` | feed list: `title`, `unread`, `checked_at`; entry list: `published_at`, `updated_at`/`changed_at`, `title`, `unread`; direction `asc`/`desc` |
+| `:save-entry`      | server-side save to integration (entry list/article) |
 | `:browser CMD`     | show or change the browser command for this session |
 | `:source FILE`     | evaluate a Python file (scripting hook)   |
+
+Command-name TAB completion is filtered by the current screen:
+global commands (`quit`, `help`, `source`, `browser`) are always
+available, while `search`, `refresh`, `catchup`, `sort` and
+`save-entry` are offered where the active screen (or its parent entry
+list, for article/help) supports them.  `:save-entry` is not available
+on the feed list; `:sort` there uses the feed-list orders (`title`,
+`unread`, `checked_at`) rather than the entry-list orders.
 
 `:source FILE` executes the file in a namespace containing `app`,
 `state` (alias for `app`), `config`, `client` and `cache`.  A script
@@ -276,6 +303,8 @@ timeout = 15                                     # HTTP timeout, seconds
 browser = xdg-open %u                            # %u is replaced by the URL
 sort_order = published_at                       # published_at|updated_at|title
 sort_direction = desc                           # asc|desc
+feed_sort_order = title                         # title|unread|checked_at
+feed_sort_direction = asc                       # asc|desc
 entry_page_size = 100
 open_read_on_next_unread = true                 # SPACE at article end advances
 
@@ -300,7 +329,8 @@ Booleans accept `true`/`false`, `yes`/`no`, `1`/`0` (and `on`/`off`).
 Defaults: `[server] url = http://localhost:8080`, `timeout = 15`;
 `[reading] browser` falls back to `$BROWSER` (with `%u` appended if
 absent) then `xdg-open %u`, `sort_order = published_at`,
-`sort_direction = desc`, `entry_page_size = 100`,
+`sort_direction = desc`, `feed_sort_order = title`,
+`feed_sort_direction = asc`, `entry_page_size = 100`,
 `open_read_on_next_unread = true`; `[behaviour] confirm_catchup = true`;
 `[rendering] text_width = 0`, `html_renderer` empty.  The
 `[rendering] html_renderer` command receives the article HTML on its
@@ -381,7 +411,7 @@ this happens; current schema version is 1).
 | `standard input/output is not a terminal` | run miniread in an interactive terminal, not a pipe |
 | feed shows a parsing-error badge     | server-side problem; open the Miniflux web UI for details |
 | garbled display                      | your terminal may lack the used terminfo entry; try `TERM=xterm-256color`; `NO_COLOR=1` disables colours |
-| list feels stale                     | `R` to force refresh, or `g` to reload the feed list |
+| list feels stale                     | `R` to force refresh, or `L`/`F5` to reload the feed list |
 | external renderer output missing     | check `[rendering] html_renderer`; failures fall back to the built-in renderer with a warning |
 | cached data looks wrong after upgrade | run `miniread --rebuild-cache` (schema changes recreate the cache automatically) |
 

@@ -25,6 +25,7 @@ from ..tui.input import Key
 from ..tui.term import ColorPair
 
 __all__ = [
+    "FEED_SORT_ORDERS",
     "FeedListRow",
     "FeedListScreen",
     "FeedListSnapshot",
@@ -34,6 +35,13 @@ __all__ = [
     "make_cache_snapshot",
     "make_server_snapshot",
 ]
+
+FEED_SORT_ORDERS = ("title", "unread", "checked_at")
+_FEED_SORT_DEFAULT_DIRECTION = {
+    "title": "asc",
+    "unread": "desc",
+    "checked_at": "desc",
+}
 
 
 def align_left_right(left: str, right: str, width: int) -> str:
@@ -250,6 +258,8 @@ class FeedListScreen(Screen):
         Binding("down", ("j", "DOWN"), "Move down"),
         Binding("page_up", ("PGUP", "C-b"), "Page up"),
         Binding("page_down", ("PGDN", "f"), "Page down"),
+        Binding("top", ("g", "HOME"), "Top"),
+        Binding("bottom", ("G", "END"), "Bottom"),
         Binding(
             "toggle_collapse",
             ("SPACE",),
@@ -266,8 +276,11 @@ class FeedListScreen(Screen):
             "Open the selected feed's or category's entry list",
         ),
         Binding("next_unread", ("n",), "Jump to next feed with unread entries"),
+        Binding("prev_unread", ("p",), "Jump to previous feed with unread entries"),
+        Binding("cycle_order", ("o",), "Cycle feed sort order"),
+        Binding("reverse_sort", ("S",), "Reverse feed sort direction"),
         Binding("refresh", ("R",), "Refresh all feeds (background)"),
-        Binding("refresh_feed", ("r",), "Refresh selected feed (background)"),
+        Binding("refresh_feed", ("r",), "Refresh selected feed or category (background)"),
         Binding("catchup", ("c",), "Catch up selected feed or category"),
         Binding("catchup_all", ("C",), "Catch up all feeds"),
         Binding(
@@ -282,7 +295,8 @@ class FeedListScreen(Screen):
         Binding("edit", ("e",), "Edit selected feed or rename selected category"),
         Binding("delete", ("D",), "Delete selected feed or empty category"),
         Binding("export", ("x",), "Export all feeds as OPML to a file"),
-        Binding("reload", ("g",), "Reload feed list from server"),
+        Binding("import", ("i",), "Import feeds from an OPML file"),
+        Binding("reload", ("F5", "L"), "Reload feed list from server"),
     )
 
     def __init__(self, app: Any) -> None:
@@ -293,6 +307,8 @@ class FeedListScreen(Screen):
         self.total_unread = 0
         self.source = "none"
         self.view = "all"  # "all" | "unread"
+        self.order = getattr(app, "feed_sort_order", "title")
+        self.direction = getattr(app, "feed_sort_direction", "asc")
         self.rows: list[FeedListRow] = []
         self._all_rows: list[FeedListRow] = []
         self.expanded_categories: set[Any] = set()
@@ -357,24 +373,22 @@ class FeedListScreen(Screen):
             else:
                 cat_id = feed.get("category_id")
             grouped.setdefault(cat_id, []).append(feed)
+        self.categories = categories
+        self.feeds = feeds
+        self.feed_unread = dict(snapshot.feed_unread)
+        self.total_unread = int(snapshot.total_unread)
+        self.source = snapshot.source
         rows: list[FeedListRow] = []
         for category in categories:
             cat_id = category.get("id")
             rows.append(FeedListRow("category", category, None))
             cat_feeds = sorted(
                 grouped.get(cat_id, []),
-                key=lambda f: (
-                    str(f.get("title") or "").casefold(),
-                    _as_int(f.get("id"), 0),
-                ),
+                key=self._feed_sort_key,
+                reverse=(self.direction == "desc"),
             )
             for feed in cat_feeds:
                 rows.append(FeedListRow("feed", category, feed))
-        self.categories = categories
-        self.feeds = feeds
-        self.feed_unread = dict(snapshot.feed_unread)
-        self.total_unread = int(snapshot.total_unread)
-        self.source = snapshot.source
         self._all_rows = rows
         valid_ids = {category.get("id") for category in categories}
         self.expanded_categories.intersection_update(valid_ids)
@@ -389,6 +403,19 @@ class FeedListScreen(Screen):
             current_cursor = max(0, min(current_cursor, len(self.rows) - 1))
             self.list.set_items(self.list.items, cursor=current_cursor)
         self.app._dirty = True
+
+    def _feed_sort_key(self, feed: dict[str, Any]) -> Any:
+        title = str(feed.get("title") or "").casefold()
+        feed_id = _as_int(feed.get("id"), 0)
+        if self.order == "unread":
+            unread = int(self.feed_unread.get(feed_id, 0))
+            return (unread, title, feed_id)
+        if self.order == "checked_at":
+            checked = _parse_timestamp(feed.get("checked_at"))
+            if checked is None:
+                checked = datetime.min.replace(tzinfo=timezone.utc)
+            return (checked, title, feed_id)
+        return (title, feed_id)
 
     def _visible_rows(self) -> list[FeedListRow]:
         visible: list[FeedListRow] = []
@@ -636,6 +663,63 @@ class FeedListScreen(Screen):
             on_error=on_error,
         )
 
+    def refresh_category(self, category: dict[str, Any]) -> None:
+        category_id = _as_int(category.get("id"))
+        title = str(category.get("title") or category_id)
+        client = self.app.client
+        cache = self.app.cache
+
+        def work() -> FeedListSnapshot:
+            client.refresh_category(category_id)
+            return self._fetch_snapshot(client, cache)
+
+        def on_success(snapshot: FeedListSnapshot) -> None:
+            self._server_ok = True
+            self.apply_snapshot(snapshot)
+            self.app.set_status(f"Refreshed {title}")
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"Refresh {title} failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            f"feedlist_refresh_category_{category_id}",
+            f"Refreshing {title}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def cycle_order(self) -> None:
+        try:
+            index = FEED_SORT_ORDERS.index(self.order)
+        except ValueError:
+            index = -1
+        self.order = FEED_SORT_ORDERS[(index + 1) % len(FEED_SORT_ORDERS)]
+        self.direction = _FEED_SORT_DEFAULT_DIRECTION[self.order]
+        self.app.feed_sort_order = self.order
+        self.app.feed_sort_direction = self.direction
+        self._resort()
+        self.app.set_status(f"Sort: {self.order} {self.direction}")
+
+    def reverse_direction(self) -> None:
+        self.direction = "asc" if self.direction == "desc" else "desc"
+        self.app.feed_sort_order = self.order
+        self.app.feed_sort_direction = self.direction
+        self._resort()
+        self.app.set_status(f"Sort: {self.order} {self.direction}")
+
+    def _resort(self) -> None:
+        snapshot = FeedListSnapshot(
+            categories=[dict(category) for category in self.categories],
+            feeds=[dict(feed) for feed in self.feeds],
+            feed_unread=dict(self.feed_unread),
+            total_unread=self.total_unread,
+            source=self.source,
+        )
+        self.apply_snapshot(snapshot)
+
     # -- actions --------------------------------------------------------
     def open_selected(self) -> None:
         row = self._selected_row()
@@ -667,7 +751,7 @@ class FeedListScreen(Screen):
             return
         self.app.set_status("Select a feed or category to open its entries")
 
-    def next_unread(self) -> None:
+    def move_unread(self, direction: int) -> None:
         if not self._all_rows:
             self.app.set_status("No feeds", error=True)
             return
@@ -679,7 +763,7 @@ class FeedListScreen(Screen):
                 break
         count = len(self._all_rows)
         for step in range(1, count + 1):
-            index = (start + step) % count
+            index = (start + direction * step) % count
             row = self._all_rows[index]
             if row.kind == "feed" and row.feed is not None:
                 if int(self.feed_unread.get(_as_int(row.feed.get("id")), 0)) > 0:
@@ -687,6 +771,12 @@ class FeedListScreen(Screen):
                     self._refresh_visible_rows(selected_key=row.key)
                     return
         self.app.set_status("No unread feeds")
+
+    def next_unread(self) -> None:
+        self.move_unread(1)
+
+    def prev_unread(self) -> None:
+        self.move_unread(-1)
 
     def jump_category(self, number: int) -> None:
         category_rows = [
@@ -717,10 +807,18 @@ class FeedListScreen(Screen):
 
     def refresh_selected_feed(self) -> None:
         row = self._selected_row()
-        if row is None or row.kind != "feed" or row.feed is None:
-            self.app.set_status("Select a feed to refresh", error=True)
+        if row is None:
+            self.app.set_status("Select a feed or category to refresh", error=True)
             return
-        self.refresh_feed(row.feed)
+        if row.kind == "feed" and row.feed is not None:
+            self.refresh_feed(row.feed)
+            return
+        if row.category.get("id") is None:
+            self.app.set_status(
+                "Cannot refresh an uncategorized placeholder", error=True
+            )
+            return
+        self.refresh_category(row.category)
 
     def _catchup_feed(self, feed: dict[str, Any]) -> None:
         feed_id = _as_int(feed.get("id"))
@@ -1456,6 +1554,66 @@ class FeedListScreen(Screen):
             on_error=on_error,
         )
 
+    def prompt_import_opml(self) -> None:
+        def submit(text: str) -> None:
+            raw_path = text.strip()
+            if not raw_path:
+                self.app.set_status("Import cancelled")
+                return
+            self._import_opml(raw_path)
+
+        self.app.open_prompt(
+            "Import OPML from: ",
+            initial="~/miniread.opml",
+            on_submit=submit,
+        )
+
+    def _import_opml(self, raw_path: str) -> None:
+        path = Path(raw_path).expanduser()
+        client = self.app.client
+        cache = self.app.cache
+
+        def work() -> tuple[
+            FeedListSnapshot | None, BaseException | None, Path
+        ]:
+            xml = path.read_text(encoding="utf-8")
+            if not xml.strip():
+                raise ValueError("empty OPML file")
+            client.import_opml(xml)
+            snapshot, fetch_error = self._fetch_snapshot_checked(
+                client, cache
+            )
+            return snapshot, fetch_error, path
+
+        def on_success(
+            result: tuple[
+                FeedListSnapshot | None, BaseException | None, Path
+            ],
+        ) -> None:
+            snapshot, fetch_error, written = result
+            self._apply_mutation_snapshot(snapshot, fetch_error)
+            message = f"OPML imported from {written}"
+            if fetch_error is not None:
+                self.app.set_status(
+                    f"{message} (reload failed: {_error_text(fetch_error)})",
+                    error=True,
+                )
+            else:
+                self.app.set_status(message)
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"OPML import failed: {_error_text(error)}", error=True
+            )
+
+        self.app.start_background(
+            "opml_import",
+            f"Importing OPML from {path}…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
     def resolve_feed(self, spec: str) -> dict[str, Any] | None:
         text = spec.strip()
         if not text:
@@ -1477,6 +1635,24 @@ class FeedListScreen(Screen):
                 return feed
         return None
 
+    def resolve_category(self, spec: str) -> dict[str, Any] | None:
+        text = spec.strip()
+        if not text:
+            return None
+        if text.isdigit():
+            category_id = int(text)
+            for category in self.categories:
+                if _as_int(category.get("id"), -1) == category_id:
+                    return category
+        lowered = text.casefold()
+        for category in self.categories:
+            if str(category.get("title") or "").casefold() == lowered:
+                return category
+        for category in self.categories:
+            if lowered in str(category.get("title") or "").casefold():
+                return category
+        return None
+
     def prompt_search(self) -> None:
         from .entrylist import EntrySource
 
@@ -1495,6 +1671,48 @@ class FeedListScreen(Screen):
             on_submit=submit,
         )
 
+    def command_names(self) -> tuple[str, ...]:
+        return ("search", "refresh", "catchup", "sort")
+
+    def _command_sort(self, args: str) -> None:
+        parts = args.split()
+        if not parts:
+            self.app.set_status(
+                "sort: expected ORDER [asc|desc]", error=True
+            )
+            return
+        raw_order = parts[0].strip().lower()
+        aliases = {
+            "title": "title",
+            "name": "title",
+            "feed": "title",
+            "unread": "unread",
+            "checked_at": "checked_at",
+            "checked": "checked_at",
+            "age": "checked_at",
+            "updated_at": "checked_at",
+        }
+        order = aliases.get(raw_order)
+        if order is None:
+            self.app.set_status(
+                f"sort: invalid order {parts[0]!r}", error=True
+            )
+            return
+        direction = (
+            parts[1].strip().lower() if len(parts) > 1 else self.direction
+        )
+        if direction not in ("asc", "desc"):
+            self.app.set_status(
+                f"sort: invalid direction {parts[1]!r}", error=True
+            )
+            return
+        self.order = order
+        self.direction = direction
+        self.app.feed_sort_order = order
+        self.app.feed_sort_direction = direction
+        self._resort()
+        self.app.set_status(f"Sort: {self.order} {self.direction}")
+
     def command(self, name: str, args: str) -> bool:
         if name == "search":
             if args.strip():
@@ -1508,16 +1726,42 @@ class FeedListScreen(Screen):
                 self.prompt_search()
             return True
         if name == "refresh":
-            if not args:
+            arg = args.strip()
+            if not arg:
                 self.refresh_all()
                 return True
-            feed = self.resolve_feed(args)
-            if feed is None:
-                self.app.set_status(
-                    f"refresh: feed not found: {args}", error=True
-                )
+            lowered = arg.casefold()
+            if lowered == "all":
+                self.refresh_all()
                 return True
-            self.refresh_feed(feed)
+            if lowered in ("feed", "category"):
+                row = self._selected_row()
+                if row is None:
+                    return True
+                if lowered == "feed":
+                    if row.kind != "feed" or row.feed is None:
+                        self.app.set_status("refresh: select a feed", error=True)
+                        return True
+                    self.refresh_feed(row.feed)
+                else:
+                    if row.kind != "category" or row.category.get("id") is None:
+                        self.app.set_status(
+                            "refresh: select a category", error=True
+                        )
+                        return True
+                    self.refresh_category(row.category)
+                return True
+            feed = self.resolve_feed(arg)
+            if feed is not None:
+                self.refresh_feed(feed)
+                return True
+            category = self.resolve_category(arg)
+            if category is not None and category.get("id") is not None:
+                self.refresh_category(category)
+                return True
+            self.app.set_status(
+                f"refresh: feed not found: {args}", error=True
+            )
             return True
         if name == "catchup":
             arg = args.strip()
@@ -1555,15 +1799,18 @@ class FeedListScreen(Screen):
                     lambda f=feed: self._catchup_feed(dict(f)),
                 )
                 return True
-            for category in self.categories:
-                if str(category.get("title") or "").casefold() == lowered:
-                    cat = dict(category)
-                    self.app.request_confirm(
-                        f"Catch up category {cat.get('title')!r}?",
-                        lambda c=cat: self._catchup_category(dict(c)),
-                    )
-                    return True
+            category = self.resolve_category(arg)
+            if category is not None and category.get("id") is not None:
+                cat = dict(category)
+                self.app.request_confirm(
+                    f"Catch up category {cat.get('title')!r}?",
+                    lambda c=cat: self._catchup_category(dict(c)),
+                )
+                return True
             self.app.set_status(f"catchup: not found: {arg}", error=True)
+            return True
+        if name == "sort":
+            self._command_sort(args)
             return True
         return False
 
@@ -1576,6 +1823,10 @@ class FeedListScreen(Screen):
             self.list.page(-1)
         elif action == "page_down":
             self.list.page(1)
+        elif action == "top":
+            self.list.home()
+        elif action == "bottom":
+            self.list.end()
         elif action == "toggle_collapse":
             self.toggle_collapse()
         elif action == "view_unread_all":
@@ -1584,6 +1835,12 @@ class FeedListScreen(Screen):
             self.open_selected()
         elif action == "next_unread":
             self.next_unread()
+        elif action == "prev_unread":
+            self.prev_unread()
+        elif action == "cycle_order":
+            self.cycle_order()
+        elif action == "reverse_sort":
+            self.reverse_direction()
         elif action == "refresh":
             self.refresh_all()
         elif action == "refresh_feed":
@@ -1609,6 +1866,8 @@ class FeedListScreen(Screen):
             self.request_delete_selected()
         elif action == "export":
             self.prompt_export_opml()
+        elif action == "import":
+            self.prompt_import_opml()
         else:
             return False
         return True
@@ -1628,7 +1887,7 @@ class FeedListScreen(Screen):
         if not self.rows:
             if self.feeds and self.view == "unread":
                 return "No unread feeds — TAB shows all"
-            return "No feeds — press g to reload"
+            return "No feeds — press L to reload"
         row = self._selected_row()
         if row is None:
             return ""

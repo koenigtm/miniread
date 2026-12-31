@@ -249,6 +249,30 @@ class FakeClient:
         self.refreshed.append(("feed", feed_id))
         self._check_write()
 
+    def mark_feed_read(self, feed_id: int) -> None:
+        self.calls.append(("mark_feed_read", {"feed_id": feed_id}))
+        self._check_write()
+        for entry in self.entries_data:
+            if self._entry_feed(entry) == int(feed_id):
+                entry["status"] = "read"
+
+    def mark_category_read(self, category_id: int) -> None:
+        self.calls.append(("mark_category_read", {"category_id": category_id}))
+        self._check_write()
+        for entry in self.entries_data:
+            if self._entry_category(entry) == int(category_id):
+                entry["status"] = "read"
+
+    def mark_user_as_read(self, user_id: int) -> None:
+        self.calls.append(("mark_user_as_read", {"user_id": user_id}))
+        self._check_write()
+        for entry in self.entries_data:
+            entry["status"] = "read"
+
+    def me(self) -> dict[str, Any]:
+        self.calls.append(("me", {}))
+        return {"id": 42}
+
     def refresh_category(self, category_id: int) -> None:
         self.calls.append(("refresh_category", {"category_id": category_id}))
         self.refreshed.append(("category", category_id))
@@ -715,8 +739,8 @@ def test_marks_online_optimistic_and_server_writes() -> None:
         assert "Marked read" in application.status_line()[0]
         assert cache.entry(101)["status"] == "read"
 
-        # r toggles back to unread.
-        application.handle_key(Key("r", "r"))
+        # m toggles back to unread.
+        application.handle_key(Key("m", "m"))
         assert screen.entries[0]["status"] == "unread"
         assert application.wait_for_background(2.0)
         assert client._entry_ref(101)["status"] == "unread"
@@ -1123,8 +1147,8 @@ def test_fetch_content_and_save_actions_and_commands() -> None:
         screen = push_entrylist(application, EntrySource.feed_source({"id": 11, "title": "Alpha"}))
         assert application.wait_for_background(2.0)
 
-        # G fetches full content (server-side scraper) and updates cache.
-        application.handle_key(Key("G", "G"))
+        # r fetches full content (server-side scraper) and updates cache.
+        application.handle_key(Key("r", "r"))
         assert application.wait_for_background(2.0)
         call = ("fetch_content", {"entry_id": 101})
         assert call in client.calls
@@ -1135,15 +1159,15 @@ def test_fetch_content_and_save_actions_and_commands() -> None:
 
         # Empty content reports "no content returned".
         client.fetch_result = {"content": "", "reading_time": 0}
-        application.handle_key(Key("G", "G"))
+        application.handle_key(Key("r", "r"))
         assert application.wait_for_background(2.0)
         assert application.status_error is True
         assert "No content returned for Newest" in application.status_line()[0]
         assert cache.entry(101)["content"] == "<p>Full scraped content</p>"
 
-        # G scrape error is reported as no content returned.
+        # Scrape error is reported as no content returned.
         client.fail_writes = ApiError("scraper failed", status=500)
-        application.handle_key(Key("G", "G"))
+        application.handle_key(Key("r", "r"))
         assert application.wait_for_background(2.0)
         assert application.status_error is True
         assert "No content returned for Newest" in application.status_line()[0]
@@ -1488,14 +1512,17 @@ def test_flush_failure_keeps_pending_and_reports_error() -> None:
 def test_default_bindings_cover_manual_and_help_text() -> None:
     actions = {binding.action: binding.keys for binding in EntryListScreen.default_bindings}
     assert "ENTER" in actions["open"]
-    assert set(actions["toggle_read"]) == {"m", "r"}
+    assert actions["toggle_read"] == ("m",)
     assert actions["mark_read_down"] == ("d",)
     assert actions["mark_above_read"] == ("C",)
+    assert actions["mark_unread_view"] == ("U",)
     assert set(actions["toggle_star"]) == {"b", "*"}
     assert actions["next_unread"] == ("n",)
     assert actions["prev_unread"] == ("p",)
     assert actions["next_feed"] == ("N",)
     assert actions["prev_feed"] == ("P",)
+    assert set(actions["top"]) == {"g", "HOME"}
+    assert set(actions["bottom"]) == {"G", "END"}
     assert actions["view_unread_all"] == ("TAB",)
     assert actions["view_all_starred"] == ("s",)
     assert actions["cycle_order"] == ("o",)
@@ -1503,18 +1530,22 @@ def test_default_bindings_cover_manual_and_help_text() -> None:
     assert actions["search"] == ("/",)
     assert actions["refresh"] == ("R",)
     assert actions["catchup"] == ("c",)
-    assert actions["fetch_content"] == ("G",)
+    assert actions["fetch_content"] == ("r",)
     assert actions["browser"] == ("v",)
     assert actions["save"] == ("w",)
 
-    # The live keymap resolves every key uniquely (no duplicate G/END clash).
+    # The live keymap resolves every key uniquely.
     application, cache = make_app(FakeClient())
     try:
         keymap = application._keymap("entrylist", EntryListScreen.default_bindings)
-        assert keymap["G"] == "fetch_content"
+        assert keymap["G"] == "bottom"
+        assert keymap["g"] == "top"
         assert keymap["END"] == "bottom"
         assert keymap["HOME"] == "top"
-        for key in ("m", "r", "d", "C", "b", "*", "n", "p", "N", "P", "TAB", "s", "o", "S", "/", "R", "c", "G", "v", "w"):
+        assert keymap["r"] == "fetch_content"
+        assert keymap["m"] == "toggle_read"
+        assert keymap["U"] == "mark_unread_view"
+        for key in ("m", "r", "d", "C", "U", "b", "*", "n", "p", "N", "P", "g", "G", "TAB", "s", "o", "S", "/", "R", "c", "v", "w"):
             assert key in keymap
         sections = application.binding_sections(
             EntryListScreen(application, EntrySource.all_source())
@@ -1528,6 +1559,149 @@ def test_default_bindings_cover_manual_and_help_text() -> None:
         assert "Open the selected entry in the browser" in text
         assert "Catch up all entries in this view" in text
         assert "Mark all entries above the cursor read" in text
+        assert "Mark all entries in this view unread" in text
         assert "Search entries" in text
+    finally:
+        cache.close()
+
+
+def test_bulk_mark_unread_view_syncs_server_and_cache() -> None:
+    entries = [
+        make_entry(1, status="read", title="Read one"),
+        make_entry(2, status="unread", title="Unread one"),
+        make_entry(3, status="read", title="Read two"),
+    ]
+    client = FakeClient(entries)
+    application, cache = make_app(client)
+    try:
+        screen = push_entrylist(application, EntrySource.all_source())
+        assert application.wait_for_background(2.0)
+        assert screen.view == "all"
+        assert screen.entries[0]["status"] == "read"
+        application.handle_key(Key("U", "U"))
+        assert application.confirm_state is not None
+        assert "Mark all entries" in application.confirm_state.message
+        application.handle_key(Key("y", "y"))
+        assert application.wait_for_background(2.0)
+        status_calls = [
+            kwargs
+            for name, kwargs in client.calls
+            if name == "set_entries_status"
+        ]
+        assert len(status_calls) == 1
+        assert sorted(status_calls[0]["entry_ids"]) == [1, 3]
+        assert status_calls[0]["status"] == "unread"
+        for entry_id in (1, 2, 3):
+            assert client._entry_ref(entry_id)["status"] == "unread"
+            assert cache.entry(entry_id)["status"] == "unread"
+        assert all(entry["status"] == "unread" for entry in screen.entries)
+        assert "Marked 2 entries unread" in application.status_line()[0]
+    finally:
+        cache.close()
+
+
+def test_bulk_mark_unread_in_unread_only_view_is_noop() -> None:
+    entries = [
+        make_entry(1, status="read", title="Read one"),
+        make_entry(2, status="unread", title="Unread one"),
+    ]
+    client = FakeClient(entries)
+    application, cache = make_app(client)
+    try:
+        screen = push_entrylist(application, EntrySource.all_source())
+        screen.view = "unread"
+        screen._reset_and_reload()
+        assert application.wait_for_background(2.0)
+        client.calls.clear()
+        application.handle_key(Key("U", "U"))
+        assert application.confirm_state is None
+        assert application.status_line()[0] == "No read entries in view"
+        assert not [name for name, _ in client.calls if name == "set_entries_status"]
+    finally:
+        cache.close()
+
+
+def test_entrylist_commands_accept_target_args_and_completion() -> None:
+    entries = [
+        make_entry(
+            1,
+            feed_id=11,
+            feed_title="Alpha Feed",
+            category_id=1,
+            category_title="News",
+            title="Alpha entry",
+        ),
+        make_entry(
+            2,
+            feed_id=12,
+            feed_title="Beta Feed",
+            category_id=1,
+            category_title="News",
+            title="Beta entry",
+        ),
+    ]
+    client = FakeClient(entries)
+    application, cache = make_app(client)
+    try:
+        cache.store_categories([{"id": 1, "title": "News"}])
+        cache.store_feeds(
+            [make_feed(11, "Alpha Feed", 1, "News"), make_feed(12, "Beta Feed", 1, "News")]
+        )
+        screen = push_entrylist(
+            application, EntrySource.feed_source(make_feed(11, "Alpha Feed", 1, "News"))
+        )
+        assert application.wait_for_background(2.0)
+
+        application.execute_command("refresh Alpha Feed")
+        assert application.wait_for_background(2.0)
+        assert ("refresh_feed", {"feed_id": 11}) in client.calls
+
+        application.execute_command("refresh 12")
+        assert application.wait_for_background(2.0)
+        assert ("refresh_feed", {"feed_id": 12}) in client.calls
+
+        application.execute_command("refresh News")
+        assert application.wait_for_background(2.0)
+        assert ("refresh_category", {"category_id": 1}) in client.calls
+
+        application.execute_command("refresh all")
+        assert application.wait_for_background(2.0)
+        assert ("refresh_all_feeds", {}) in client.calls
+
+        application.execute_command("refresh feed")
+        assert application.wait_for_background(2.0)
+        assert ("refresh_feed", {"feed_id": 11}) in client.calls
+
+        application.execute_command("refresh NotThere")
+        assert application.status_error is True
+        assert "not found" in application.status_line()[0]
+
+        application.execute_command("catchup Alpha Feed")
+        assert application.confirm_state is not None
+        assert "catch up feed" in application.confirm_state.message.casefold()
+        application.handle_key(Key("y", "y"))
+        assert application.wait_for_background(2.0)
+        assert ("mark_feed_read", {"feed_id": 11}) in client.calls
+
+        application.execute_command("catchup all")
+        assert application.confirm_state is not None
+        application.handle_key(Key("y", "y"))
+        assert application.wait_for_background(2.0)
+        assert ("me", {}) in client.calls
+        assert ("mark_user_as_read", {"user_id": 42}) in client.calls
+
+        application.execute_command("catchup nope")
+        assert application.status_error is True
+        assert "not found" in application.status_line()[0]
+
+        application.open_command_prompt()
+        assert application.prompt is not None
+        completer = application.prompt.editor.completer
+        assert completer is not None
+        assert "save-entry" in completer("s")
+        assert "sort" in completer("s")
+        assert "search" in completer("s")
+        assert "browser" in completer("b")
+        application.handle_key(Key("ESC"))
     finally:
         cache.close()

@@ -39,8 +39,8 @@ class HelpScreen(Screen):
     default_bindings = (
         Binding("up", ("k", "UP"), "Scroll up"),
         Binding("down", ("j", "DOWN"), "Scroll down"),
-        Binding("page_up", ("PGUP",), "Page up"),
-        Binding("page_down", ("PGDN", "SPACE"), "Page down"),
+        Binding("page_up", ("PGUP", "C-b"), "Page up"),
+        Binding("page_down", ("PGDN", "SPACE", "f"), "Page down"),
         Binding("top", ("g", "HOME"), "Top of help"),
         Binding("bottom", ("G", "END"), "Bottom of help"),
     )
@@ -78,6 +78,11 @@ class HelpScreen(Screen):
         if self.parent is not None:
             return self.parent.command(name, args)
         return False
+
+    def command_names(self) -> tuple[str, ...]:
+        if self.parent is not None:
+            return self.parent.command_names()
+        return ()
 
     def _rebuild(self, width: int) -> None:
         width = max(1, int(width))

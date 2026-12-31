@@ -1288,9 +1288,15 @@ def test_pty_checkpoint5_feed_list_help_entries_refresh_and_quit(
             lambda t: "Help — Feed list" in t
             and "Global keys" in t
             and "Refresh all feeds (background)" in t
-            and "Catch up all feeds" in t
+            and "Refresh selected feed or category (background)" in t
             and "Collapse or expand the selected category" in t
             and "Page down" in t
+        )
+        proc.send("G")
+        proc.wait_for(
+            lambda t: "Help — Feed list" in t
+            and "Catch up all feeds" in t
+            and "Import feeds from an OPML file" in t
         )
         proc.send("q")
         proc.wait_for(lambda t: "All — 1 unread — ? help, Q quit" in t)
@@ -1759,7 +1765,7 @@ def test_pty_checkpoint6_entry_list_views_marks_actions(
             what="entry 101 unstarred on server",
         )
         proc.wait_for_since(offset, lambda t: "Unstarred:" in t)
-        # m toggles back to unread, then r toggles to read again.  Repeated
+        # m toggles back to unread, then m toggles to read again.  Repeated
         # status lines may only emit the changed cells under curses diffing,
         # so wait on the server/cache/pending state for the write-through.
         offset = proc.mark()
@@ -1777,7 +1783,7 @@ def test_pty_checkpoint6_entry_list_views_marks_actions(
             == [(0,)],
             what="entry 101 unread on server and cache",
         )
-        proc.send("r")
+        proc.send("m")
         _wait_until(
             lambda: fake_server.entry_by_id(101)["status"] == "read"
             and _cache_query(
@@ -1814,9 +1820,9 @@ def test_pty_checkpoint6_entry_list_views_marks_actions(
             what="entry 103 unstarred via *",
         )
 
-        # G fetches full content for cursor entry 103 and updates the cache.
+        # r fetches full content for cursor entry 103 and updates the cache.
         offset = proc.mark()
-        proc.send("G")
+        proc.send("r")
         proc.wait_for_since(
             offset,
             lambda t: "Fetched full content for Python search entry" in t,
@@ -1838,7 +1844,7 @@ def test_pty_checkpoint6_entry_list_views_marks_actions(
         # Empty scrape reports "No content returned" and leaves cache alone.
         fake_server.fetch_content_empty = True
         offset = proc.mark()
-        proc.send("G")
+        proc.send("r")
         proc.wait_for_since(
             offset,
             lambda t: "No content returned" in t,
@@ -2220,8 +2226,9 @@ def test_pty_checkpoint7_article_view_scroll_links_star_save_refetch_and_back(
         proc.wait_for_since(
             offset,
             lambda t: "Help — Article" in t
-            and "Select link n" in t
-            and "Back to the entry list" in t,
+            and "Toggle starred" in t
+            and "Next unread entry" in t
+            and "Leave this screen (one level back)" in t,
         )
         offset = proc.mark()
         proc.send("q")

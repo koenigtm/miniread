@@ -78,7 +78,7 @@ class Binding:
 GLOBAL_BINDINGS: tuple[Binding, ...] = (
     Binding("help", ("?",), "Show help for this screen"),
     Binding("command", (":",), "Open the command prompt"),
-    Binding("back", ("q",), "Leave this screen (one level back)"),
+    Binding("back", ("q", "BACKSPACE"), "Leave this screen (one level back)"),
     Binding("quit", ("Q",), "Quit miniread"),
 )
 
@@ -159,6 +159,10 @@ class Screen:
     def command(self, name: str, args: str) -> bool:
         """Handle a ``:`` command; return True when recognised."""
         return False
+
+    def command_names(self) -> tuple[str, ...]:
+        """Return screen-specific command names offered by completion."""
+        return ()
 
     def status_text(self) -> str:
         return ""
@@ -306,6 +310,8 @@ class App:
         self.browser_command = config.reading.browser
         self.sort_order = config.reading.sort_order
         self.sort_direction = config.reading.sort_direction
+        self.feed_sort_order = config.reading.feed_sort_order
+        self.feed_sort_direction = config.reading.feed_sort_direction
         self.term: Any = None
         self.frame: Any = None
         self._dirty = True
@@ -818,7 +824,12 @@ class App:
     app_choose = open_choose
 
     def open_command_prompt(self) -> InputPrompt:
-        names = list(COMMAND_DESCRIPTIONS)
+        available = {"quit", "help", "source", "browser"}
+        if self.current is not None:
+            available.update(self.current.command_names())
+        names = [
+            name for name in COMMAND_DESCRIPTIONS if name in available
+        ]
 
         def complete(prefix: str) -> list[str]:
             return [name for name in names if name.startswith(prefix)]

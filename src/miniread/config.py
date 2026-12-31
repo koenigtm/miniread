@@ -26,6 +26,7 @@ _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 
 _SORT_ORDERS = ("published_at", "updated_at", "title")
+_FEED_SORT_ORDERS = ("title", "unread", "checked_at")
 _SORT_DIRECTIONS = ("asc", "desc")
 
 _SECTION_KEYS: dict[str, frozenset[str]] = {
@@ -35,6 +36,8 @@ _SECTION_KEYS: dict[str, frozenset[str]] = {
             "browser",
             "sort_order",
             "sort_direction",
+            "feed_sort_order",
+            "feed_sort_direction",
             "entry_page_size",
             "open_read_on_next_unread",
         }
@@ -79,6 +82,8 @@ class ReadingConfig:
     browser: str = DEFAULT_BROWSER
     sort_order: str = "published_at"
     sort_direction: str = "desc"
+    feed_sort_order: str = "title"
+    feed_sort_direction: str = "asc"
     entry_page_size: int = 100
     open_read_on_next_unread: bool = True
 
@@ -462,6 +467,24 @@ def load_config(
             f"{', '.join(_SORT_DIRECTIONS)}; got {sort_direction!r}"
         )
 
+    feed_sort_order = (
+        get("reading", "feed_sort_order", "title").strip().lower()
+    )
+    if feed_sort_order not in _FEED_SORT_ORDERS:
+        raise ConfigError(
+            f"{where}: [reading] feed_sort_order: must be one of "
+            f"{', '.join(_FEED_SORT_ORDERS)}; got {feed_sort_order!r}"
+        )
+
+    feed_sort_direction = (
+        get("reading", "feed_sort_direction", "asc").strip().lower()
+    )
+    if feed_sort_direction not in _SORT_DIRECTIONS:
+        raise ConfigError(
+            f"{where}: [reading] feed_sort_direction: must be one of "
+            f"{', '.join(_SORT_DIRECTIONS)}; got {feed_sort_direction!r}"
+        )
+
     entry_page_size = _parse_int(
         "reading",
         "entry_page_size",
@@ -512,6 +535,8 @@ def load_config(
             browser=browser,
             sort_order=sort_order,
             sort_direction=sort_direction,
+            feed_sort_order=feed_sort_order,
+            feed_sort_direction=feed_sort_direction,
             entry_page_size=entry_page_size,
             open_read_on_next_unread=open_read_on_next_unread,
         ),

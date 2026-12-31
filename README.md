@@ -28,8 +28,8 @@ server.
    movement (`j`/`k`) everywhere.
 2. **Three-screen model**, inherited from slrn:
    *feed list* (the "group buffer") → *entry list* (the "article
-   list") → *article view* (the pager), with `q` moving one screen
-   back at every level.
+   list") → *article view* (the pager), with `q` or `BACKSPACE` moving
+   one screen back at every level.
 3. **The server owns the truth.**  Read/unread state, starred flags
    and feed configuration live in Miniflux; the local cache is
    derivative and can be thrown away at any time.
@@ -48,15 +48,18 @@ server.
 
 * **Feed list** — collapsible categories and feeds with unread
   counters, like slrn's group buffer (categories start collapsed;
-  `SPACE` toggles and `TAB` hides read rows).  Refresh individual feeds
-  or everything, jump into a feed or whole category, catch up (mark all
-  read).
+  `SPACE` toggles and `TAB` hides read rows).  Sort feeds within each
+  category (`o` cycles title/unread/last-checked, `S` reverses),
+  refresh individual feeds/categories or everything, jump into a feed
+  or whole category, import/export OPML, catch up (mark all read).
 * **Entry list** — dense one-line-per-article view with slrn-style
   flags (`N` unread, `*` starred, `-` read), sortable and filterable
-  (unread only, starred only, search results).
-* **Article view** — text pager with follow-up navigation: next
-  unread entry, next feed, jump back to the list.  Opening entries in
-  an external browser is one key away (`v`).
+  (unread only, starred only, search results), with bulk catch-up and
+  mark-unread actions.
+* **Article view** — text pager with follow-up navigation: next/previous
+  entry or unread entry (`n`/`p`, `]`/`[`), next/previous feed with
+  unread entries (`N`/`P`), direct search (`/`), and jump back to the
+  list.  Opening entries in an external browser is one key away (`v`).
 * **Help screen** — context-sensitive keybinding overview (`?`), like
   mutt.
 * **Status/command line** — a mutt-style bottom line for progress
@@ -97,7 +100,7 @@ layer speaks to Miniflux with token auth and typed errors; the SQLite
 cache stores feeds, categories, entry metadata and content with a
 pending-write queue; and the curses UI provides the feed list, entry
 list, article pager, live help, command prompt and feed/category
-management (add, edit, delete, OPML export).
+management (add, edit, delete, OPML export/import).
 
 Notes on the major choices:
 
@@ -205,6 +208,8 @@ api_token_from_file = ~/.config/miniread/token
 browser = firefox %u
 sort_order = published_at
 sort_direction = desc
+feed_sort_order = title
+feed_sort_direction = asc
 entry_page_size = 100
 
 [keybindings]
@@ -219,7 +224,10 @@ gN = ENTER, m
 `sort_order` accepts `published_at`, `updated_at` or `title` (the entry
 list also offers the local-only `unread` order and `:sort`); the
 user-facing `updated_at` name is mapped to Miniflux's server-side
-`changed_at` order parameter.  Keybinding key names are comma-separated.
+`changed_at` order parameter.  `feed_sort_order` accepts `title`,
+`unread` or `checked_at` (default `title`, direction `asc`); it controls
+the order of feeds within each category on the feed list and can be
+adjusted interactively with `o`/`S` or `:sort`.  Keybinding key names are comma-separated.
 Macro option names are case-sensitive per-character key sequences (for
 example `gN` is the sequence `g`, then `N`), and each macro expands to a
 comma-separated list of key names.  Macros and custom bindings appear in
@@ -235,7 +243,7 @@ $ miniread
 ```
 
 opens the feed list.  `ENTER` opens the selected feed's entry list,
-`ENTER` again opens an article, `q` walks back up, `?` shows the
+`ENTER` again opens an article, `q` or `BACKSPACE` walks back up, `?` shows the
 keybindings for the current screen, `R` refreshes all feeds,
 `Q` quits.
 
@@ -257,7 +265,7 @@ temporarily mutate.
 ## Status
 
 Version 0.1.0 is a complete console client: configuration, Miniflux
-API and cache handling, feed/category management with OPML export,
+API and cache handling, feed/category management with OPML export/import,
 three-screen reading with background refresh and offline queuing,
 keybindings, macros, `:source` scripting, theming/`NO_COLOR`, live
 help, and the `miniread(1)` man page.  See [MANUAL.md](MANUAL.md) or
