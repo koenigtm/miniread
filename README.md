@@ -49,8 +49,8 @@ server.
 * **Feed list** — collapsible categories and feeds with unread
   counters, like slrn's group buffer (categories start collapsed;
   `SPACE` toggles and `TAB` hides categories and feeds with no unread
-  entries).  Sort feeds within each category (`o` cycles
-  title/unread/last-checked and selects that order's default
+  entries).  Sort categories and the feeds within each category (`o`
+  cycles title/unread/last-checked and selects that order's default
   direction, `S` reverses), refresh individual feeds/categories or
   everything, reload from the server (`L`/`F5`), jump into a feed or
   whole category, import/export OPML, catch up (mark all read), and
@@ -232,9 +232,11 @@ gN = ENTER, m
 (the last is local-only); the user-facing `updated_at` name is mapped to
 Miniflux's server-side `changed_at` order parameter.  `feed_sort_order`
 accepts `title`, `unread` or `checked_at` (default `title`, direction
-`asc`); it controls the order of feeds within each category on the feed
-list and the feed order used by `N`/`P` on the entry list and article
-pager.  On both lists `o` selects that order's natural default
+`asc`); it controls the order of categories and of feeds within each
+category on the feed list (categories aggregate their feeds' unread
+counts, and use their feeds' most recent check time for `checked_at`),
+and the feed order used by `N`/`P` on the entry list and article pager.
+Category jump numbers follow the currently displayed order.  On both lists `o` selects that order's natural default
 direction (`title` ascending; `unread`, `checked_at`, `published_at`
 and `updated_at` descending), `S` reverses only the direction, and
 `:sort ORDER [asc|desc]` defaults to the order's natural direction.

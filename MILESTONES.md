@@ -725,11 +725,14 @@ parallel once M0 lands.
 
 - **Screen behaviour and rendering summary:**
   - Feed list loads cached data synchronously (`(cached)` header), then
-    loads categories/feeds/feed counters in background; categories are
-    sorted by title, and feeds within each category by
+    loads categories/feeds/feed counters in background; categories and
+    feeds within each category are both sorted by
     `feed_sort_order`/`feed_sort_direction` (`title`/`asc` by default;
-    `o` cycles `title`/`unread`/`checked_at` and resets to that order's
-    default direction, `S` reverses only direction).  Rows show unread
+    categories use aggregate feed unread counts and most recent feed
+    check time for `unread`/`checked_at`, and category jump numbering
+    follows displayed order; `o` cycles `title`/`unread`/`checked_at`
+    and resets to that order's default direction, `S` reverses only
+    direction).  Rows show unread
     counts, age (`now`/`Xm`/`Xh`/`Xd`) or
     `[feed error]`/`(fetch error ×N)`.  Bindings cover navigation
     (`g`/`G`/`HOME`/`END`, `n`/`p` unread feeds), refresh (`R`, `r` for

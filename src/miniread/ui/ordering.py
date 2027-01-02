@@ -18,11 +18,13 @@ __all__ = [
     "ENTRY_SORT_ORDERS",
     "FEED_SORT_DEFAULT_DIRECTION",
     "FEED_SORT_ORDERS",
+    "category_sort_key",
     "default_sort_direction",
     "feed_sort_key",
     "ordered_feeds",
     "parse_sort_args",
     "resolve_sort_order",
+    "sort_categories",
     "sort_feeds",
 ]
 
@@ -146,6 +148,44 @@ def feed_sort_key(
     return (title, feed_id)
 
 
+def _feed_category_id(feed: dict[str, Any]) -> Any:
+    nested = feed.get("category")
+    if isinstance(nested, dict):
+        return nested.get("id")
+    return feed.get("category_id")
+
+
+def category_sort_key(
+    category: dict[str, Any],
+    order: str,
+    category_feeds: Sequence[dict[str, Any]] | None = None,
+    feed_unread: dict[int, int] | None = None,
+) -> Any:
+    """Sort key for one category under a feed-list sort order.
+
+    ``unread`` aggregates the unread counts of the category's feeds, and
+    ``checked_at`` uses the most recent refresh time among its feeds.
+    """
+    title = str(category.get("title") or "").casefold()
+    category_id = _as_int(category.get("id"), 0)
+    feeds = category_feeds or ()
+    if order == "unread":
+        unreads = feed_unread or {}
+        unread = sum(
+            int(unreads.get(_as_int(feed.get("id"), 0), 0))
+            for feed in feeds
+        )
+        return (unread, title, category_id)
+    if order == "checked_at":
+        timestamps = [
+            _parse_timestamp(feed.get("checked_at")) for feed in feeds
+        ]
+        if not timestamps:
+            timestamps = [_parse_timestamp(category.get("checked_at"))]
+        return (max(timestamps), title, category_id)
+    return (title, category_id)
+
+
 def sort_feeds(
     feeds: Sequence[dict[str, Any]],
     feed_unread: dict[int, int] | None,
@@ -160,6 +200,36 @@ def sort_feeds(
     )
 
 
+def sort_categories(
+    categories: Sequence[dict[str, Any]],
+    feeds: Sequence[dict[str, Any]],
+    feed_unread: dict[int, int] | None,
+    order: str,
+    direction: str,
+) -> list[dict[str, Any]]:
+    """Return *categories* sorted by the feed-list order and direction."""
+    grouped: dict[Any, list[dict[str, Any]]] = {}
+    for raw in feeds:
+        if not isinstance(raw, dict):
+            continue
+        feed = dict(raw)
+        grouped.setdefault(_feed_category_id(feed), []).append(feed)
+    return sorted(
+        (
+            dict(category)
+            for category in categories
+            if isinstance(category, dict)
+        ),
+        key=lambda category: category_sort_key(
+            category,
+            order,
+            grouped.get(category.get("id"), ()),
+            feed_unread,
+        ),
+        reverse=(direction == "desc"),
+    )
+
+
 def ordered_feeds(
     feeds: Sequence[dict[str, Any]],
     feed_unread: dict[int, int] | None,
@@ -168,33 +238,37 @@ def ordered_feeds(
 ) -> list[dict[str, Any]]:
     """Order feeds the way the feed list presents them.
 
-    Categories are ordered by title ascending; within each category feeds
-    follow ``order`` and ``direction``.  Used by next/previous-feed
-    navigation so it matches the visible feed-list order.
+    Categories and the feeds within them both follow ``order`` and
+    ``direction`` (using category aggregates for unread/checked_at).
+    Used by next/previous-feed navigation so it matches the visible
+    feed-list order.
     """
-    groups: dict[Any, tuple[str, int, list[dict[str, Any]]]] = {}
+    groups: dict[Any, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
     for raw in feeds:
         if not isinstance(raw, dict):
             continue
         feed = dict(raw)
+        category_id = _feed_category_id(feed)
         nested = feed.get("category")
-        if isinstance(nested, dict):
-            category_id = nested.get("id")
-            category_title = str(nested.get("title") or "")
-        else:
-            category_id = feed.get("category_id")
-            category_title = ""
-        key = category_id
-        if key not in groups:
-            groups[key] = (category_title, _as_int(category_id, 0), [])
-        title, id_num, bucket = groups[key]
-        if not title and category_title:
-            title = category_title
+        category_title = (
+            str(nested.get("title") or "")
+            if isinstance(nested, dict)
+            else ""
+        )
+        if category_id not in groups:
+            category = {"id": category_id, "title": category_title}
+            groups[category_id] = (category, [])
+        category, bucket = groups[category_id]
+        if not category["title"] and category_title:
+            category["title"] = category_title
         bucket.append(feed)
-        groups[key] = (title, id_num, bucket)
     ordered: list[dict[str, Any]] = []
-    for title, _id_num, bucket in sorted(
-        groups.values(), key=lambda item: (item[0].casefold(), item[1])
+    for _category, bucket in sorted(
+        groups.values(),
+        key=lambda item: category_sort_key(
+            item[0], order, item[1], feed_unread
+        ),
+        reverse=(direction == "desc"),
     ):
         ordered.extend(sort_feeds(bucket, feed_unread, order, direction))
     return ordered

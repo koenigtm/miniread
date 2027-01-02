@@ -1788,6 +1788,54 @@ def test_feedlist_prev_unread_top_bottom_and_sorting() -> None:
         cache.close()
 
 
+def test_feedlist_categories_follow_sort_order_and_jump_numbering() -> None:
+    client = FakeClient()
+    client.categories_data = [
+        {"id": 1, "title": "Zeta"},
+        {"id": 2, "title": "Alpha"},
+    ]
+    for feed in client.feeds_data:
+        category = client._category_by_id(feed["category"]["id"])
+        if category is not None:
+            feed["category"] = {"id": category["id"], "title": category["title"]}
+    application, cache = make_app(client)
+    try:
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        # Default title asc: Alpha (empty) before Zeta (8 unread).
+        assert [row.title for row in screen.rows] == ["Alpha", "Zeta"]
+
+        # unread desc orders by aggregate category unread counts even
+        # while every category is collapsed: Zeta (8), Alpha (0).
+        application.execute_command("sort unread desc")
+        assert [row.title for row in screen.rows] == ["Zeta", "Alpha"]
+        application.handle_key(Key("1", "1"))
+        assert screen.rows[screen.list.cursor].title == "Zeta"
+        application.handle_key(Key("2", "2"))
+        assert screen.rows[screen.list.cursor].title == "Alpha"
+
+        # Reversing direction reverses category rows and jump numbering.
+        application.handle_key(Key("S", "S"))
+        assert screen.direction == "asc"
+        assert [row.title for row in screen.rows] == ["Alpha", "Zeta"]
+        application.handle_key(Key("1", "1"))
+        assert screen.rows[screen.list.cursor].title == "Alpha"
+
+        # checked_at uses each category's latest feed check time.
+        application.execute_command("sort checked_at desc")
+        assert [row.title for row in screen.rows] == ["Zeta", "Alpha"]
+        application.handle_key(Key("1", "1"))
+        application.handle_key(Key("SPACE", " "))
+        assert [
+            row.title
+            for row in screen.rows
+            if row.kind == "feed" and row.category["id"] == 1
+        ] == ["Alpha Feed", "Beta Feed"]
+    finally:
+        cache.close()
+
+
 def test_import_opml_via_key_and_command(tmp_path: Path) -> None:
     client = FakeClient()
     application, cache = make_app(client)

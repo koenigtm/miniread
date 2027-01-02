@@ -28,6 +28,7 @@ from .ordering import (
     FEED_SORT_ORDERS,
     feed_sort_key,
     parse_sort_args,
+    sort_categories,
     sort_feeds,
 )
 
@@ -364,11 +365,9 @@ class FeedListScreen(Screen):
             if None not in category_map:
                 category_map[None] = {"id": None, "title": "Uncategorized"}
                 categories.append(category_map[None])
-        categories.sort(
-            key=lambda c: (
-                str(c.get("title") or "").casefold(),
-                _as_int(c.get("id"), 0),
-            )
+        feed_unread = dict(snapshot.feed_unread)
+        categories = sort_categories(
+            categories, feeds, feed_unread, self.order, self.direction
         )
         grouped: dict[Any, list[dict[str, Any]]] = {
             c.get("id"): [] for c in categories
@@ -382,7 +381,7 @@ class FeedListScreen(Screen):
             grouped.setdefault(cat_id, []).append(feed)
         self.categories = categories
         self.feeds = feeds
-        self.feed_unread = dict(snapshot.feed_unread)
+        self.feed_unread = feed_unread
         self.total_unread = int(snapshot.total_unread)
         self.source = snapshot.source
         rows: list[FeedListRow] = []

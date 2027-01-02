@@ -1321,9 +1321,9 @@ def test_next_feed_uses_feed_sort_order_and_direction() -> None:
         assert application.wait_for_background(2.0)
         assert screen.source.title == "Alpha"
 
-        # Categories sort by title asc, feeds within each category by unread
-        # count desc: Beta, Alpha (Cat A), Delta, Gamma (Cat B).  N from
-        # Alpha therefore lands on Delta, not Beta.
+        # Categories sort by aggregate unread desc, feeds within each
+        # category by unread desc: Cat B (Delta, Gamma, 6 unread), then Cat A
+        # (Beta, Alpha, 4 unread).  N from Alpha (last) wraps to Delta.
         application.handle_key(Key("N", "N"))
         assert application.wait_for_background(2.0)
         assert application.current.source.title == "Delta"
@@ -1335,6 +1335,61 @@ def test_next_feed_uses_feed_sort_order_and_direction() -> None:
         application.handle_key(Key("P", "P"))
         assert application.wait_for_background(2.0)
         assert application.current.source.title == "Delta"
+    finally:
+        cache.close()
+
+
+def test_next_feed_sorts_categories_by_aggregate_unread() -> None:
+    feeds = [
+        make_feed(11, "Alpha", 1, "Cat A"),
+        make_feed(12, "Beta", 2, "Cat B"),
+        make_feed(13, "Gamma", 3, "Cat C"),
+    ]
+    entries: list[dict[str, Any]] = []
+    for feed_id, count in ((11, 5), (12, 10), (13, 1)):
+        feed = next(f for f in feeds if f["id"] == feed_id)
+        for offset in range(count):
+            entries.append(
+                make_entry(
+                    feed_id * 100 + offset,
+                    feed_id=feed_id,
+                    feed_title=feed["title"],
+                    category_id=feed["category"]["id"],
+                    category_title=feed["category"]["title"],
+                )
+            )
+    config = Config(
+        reading=ReadingConfig(
+            feed_sort_order="unread", feed_sort_direction="desc"
+        )
+    )
+    client = FakeClient(entries)
+    application, cache = make_app(client, config)
+    try:
+        cache.store_categories(
+            [
+                {"id": 1, "title": "Cat A"},
+                {"id": 2, "title": "Cat B"},
+                {"id": 3, "title": "Cat C"},
+            ]
+        )
+        cache.store_feeds(feeds)
+        cache.store_entries(entries)
+        push_entrylist(
+            application,
+            EntrySource.feed_source(feeds[0], feeds[0]["category"]),
+        )
+        assert application.wait_for_background(2.0)
+
+        # unread desc orders categories Cat B (10), Cat A (5), Cat C (1);
+        # title order would put Cat B next after Cat A.  N from Alpha
+        # (Cat A) therefore lands on Cat C's Gamma, not Cat B's Beta.
+        application.handle_key(Key("N", "N"))
+        assert application.wait_for_background(2.0)
+        assert application.current.source.title == "Gamma"
+        application.handle_key(Key("P", "P"))
+        assert application.wait_for_background(2.0)
+        assert application.current.source.title == "Alpha"
     finally:
         cache.close()
 

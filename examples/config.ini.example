@@ -44,10 +44,12 @@ sort_order = published_at
 # Initial sort direction: asc or desc.
 sort_direction = desc
 
-# Initial feed-list ordering within each category: title, unread or
-# checked_at (last refresh time).  Also controls the feed order used by
-# N/P on the entry list and article pager.  Use o / S on the feed list
-# to cycle and reverse this interactively, or :sort ORDER [asc|desc].
+# Initial feed-list ordering for categories and feeds within each
+# category: title, unread or checked_at (last refresh time).  Category
+# unread counts are summed and checked_at uses the latest feed check.
+# Also controls the category/feed order used by N/P on the entry list
+# and article pager.  Use o / S on the feed list to cycle and reverse
+# this interactively, or :sort ORDER [asc|desc].
 feed_sort_order = title
 feed_sort_direction = asc
 

@@ -94,13 +94,22 @@ Show the live help screen for the current screen.
 .B :
 Open the command prompt.
 .SS Feed list (group buffer)
-Categories are listed in title order, with feeds sorted within each
-category according to
+Categories, and feeds within each category, are sorted according to
 .RB [ "reading" ]
 .I feed_sort_order
 and
 .I feed_sort_direction
-(default title ascending) and indented below.  Feeds can also be
+(default title ascending), with feeds indented below their category.
+For
+.B unread
+a category uses the sum of its feeds' unread counts; for
+.B checked_at
+it uses the most recent check time among its feeds.  Categories are
+numbered in their current displayed order for the
+.B 1
+\-
+.B 9
+jump keys.  Feeds can also be
 re-sorted interactively with
 .B o
 and
@@ -185,7 +194,7 @@ for confirmation unless
 is false).
 .TP
 .BR 1 "\-" 9
-Jump to the n-th category in sorted order.
+Jump to the n-th category in the current sorted order.
 .TP
 .B /
 Search across all entries; opens an entry list of results.
@@ -548,7 +557,10 @@ unread/starred filters; prompts for text when omitted.  On the article
 pager it filters and returns to the parent entry list.
 .TP
 .BI :sort " ORDER [DIR]"
-Set sort order and direction.  On the feed list orders are
+Set sort order and direction.  On the feed list the order applies to
+both category rows and feeds within each category (categories use
+aggregate unread counts and their most recent feed check time).  The
+feed-list orders are
 .BR title
 (aliases
 .BR name ,
@@ -696,7 +708,7 @@ for the server URL, 15 seconds timeout,
 .B published_at
 descending entry sort,
 .B title
-ascending feed sort (within categories), page size 100,
+ascending feed sort (categories and feeds within categories), page size 100,
 and
 .BR confirm_catchup=true .
 The browser command falls back to

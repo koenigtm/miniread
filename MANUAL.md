@@ -84,13 +84,16 @@ them:
 
 Each line shows the unread count and, in brackets, the last refresh
 age (`now`, `Xm`, `Xh`, `Xd`) or a parsing-error indicator.  Feeds
-with errors are highlighted (`[feed error]`).  Categories are listed in
-title order and numbered in that order for the `1`–`9` jump keys; jump
-keys select the category row even when it is collapsed.  Feeds within
-each category are sorted by `[reading] feed_sort_order` (default
-`title`, ascending; see §5) and can be re-sorted interactively with
-`o` and `S`.  Hidden feed rows are not selectable, while category
-unread counts always include all their feeds.
+with errors are highlighted (`[feed error]`).  Categories and feeds
+within each category are sorted according to `[reading] feed_sort_order`
+(default `title`, ascending; see §5) and `feed_sort_direction`, and can
+be re-sorted interactively with `o` and `S`.  For `unread`, a category
+uses the sum of its feeds' unread counts; for `checked_at`, it uses the
+most recent check time among its feeds.  Categories are numbered in the
+currently displayed order for the `1`–`9` jump keys; jump keys select
+the category row even when it is collapsed.  Hidden feed rows are not
+selectable, while category unread counts always include all their
+feeds.
 
 | Key    | Action                                            |
 |--------|---------------------------------------------------|
@@ -109,7 +112,7 @@ unread counts always include all their feeds.
 | `c`    | catch up: mark feed (or category with cursor on one) as read |
 | `C`    | catch up everything                               |
 | `U`    | mark all read entries in the selected feed or category unread (confirmation unless `confirm_catchup = false`) |
-| `1`–`9`| jump to the n-th category                         |
+| `1`–`9`| jump to the n-th category in the current sorted order |
 | `/`    | search across all entries (opens entry list of results) |
 | `a`    | add a feed (asks for URL; uses server discovery, offers a picker for multiple subscriptions, optional category) |
 | `A`    | create a new category                             |
@@ -135,7 +138,9 @@ inside it instead.
 
 Feed sort keys and aliases are shared with `:sort`: `title` also
 accepts `name`/`feed`, `unread`, and `checked_at` also accepts
-`checked`/`age`/`updated_at`/`updated`.  On the feed list the
+`checked`/`age`/`updated_at`/`updated`.  They order both category rows
+and feed rows on the feed list (the same category/feed order is used by
+`N`/`P` from the entry list and article pager).  On the feed list the
 user-facing `updated_at` means last-checked time, whereas on the entry
 list it names the server's `changed_at` order (see §2.2).
 
@@ -344,7 +349,7 @@ timeout = 15                                     # HTTP timeout, seconds
 browser = xdg-open %u                            # %u is replaced by the URL
 sort_order = published_at                       # published_at|updated_at|title|unread
 sort_direction = desc                           # asc|desc
-feed_sort_order = title                         # title|unread|checked_at (also N/P order)
+feed_sort_order = title                         # title|unread|checked_at (categories+feeds; also N/P order)
 feed_sort_direction = asc                       # asc|desc
 entry_page_size = 100
 open_read_on_next_unread = true                 # SPACE at article end advances
@@ -371,8 +376,9 @@ Defaults: `[server] url = http://localhost:8080`, `timeout = 15`;
 `[reading] browser` falls back to `$BROWSER` (with `%u` appended if
 absent) then `xdg-open %u`, `sort_order = published_at`,
 `sort_direction = desc`, `feed_sort_order = title`,
-`feed_sort_direction = asc` (also the order used by `N`/`P` on the entry
-list and article pager), `entry_page_size = 100`,
+`feed_sort_direction = asc` (orders categories and feeds on the feed
+list, and is also the order used by `N`/`P` on the entry list and
+article pager), `entry_page_size = 100`,
 `open_read_on_next_unread = true`; `[behaviour] confirm_catchup = true`;
 `[rendering] text_width = 0`, `html_renderer` empty.  The
 `[rendering] html_renderer` command receives the article HTML on its
