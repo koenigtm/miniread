@@ -250,6 +250,8 @@ class ArticleScreen(Screen):
         Binding("toggle_read", ("m",), "Toggle read/unread"),
         Binding("toggle_star", ("b", "*"), "Toggle starred"),
         Binding("search", ("/",), "Search within the entry list"),
+        Binding("refresh", ("R",), "Refresh the current feed/category (or all feeds) and reload"),
+        Binding("catchup", ("c",), "Catch up all entries in this view"),
         Binding("select_link", tuple("123456789"), "Select link n", label="1–9"),
         Binding("browser", ("v",), "Open current link or entry URL in browser"),
         Binding("save", ("w",), "Save the entry (server-side integration)"),
@@ -537,6 +539,29 @@ class ArticleScreen(Screen):
                 self.app.clear_status()
                 self.load_current(mark_read=True, reset_scroll=True)
                 return True
+        if (
+            isinstance(self.parent, EntryListScreen)
+            and self.parent.has_more
+        ):
+            moved = False
+
+            def on_more(cursor: int | None) -> None:
+                nonlocal moved
+                if cursor is None:
+                    self.app.set_status("No next unread entry")
+                    return
+                self.parent.list.set_items(
+                    self.parent.list.items, cursor=cursor
+                )
+                self.app.clear_status()
+                self.load_current(mark_read=True, reset_scroll=True)
+                moved = True
+
+            if self.parent.request_more_unread(1, on_more):
+                if self.parent._loading_more:
+                    self.app.set_status("Loading more entries…")
+                    return False
+                return moved
         self.app.set_status("No next unread entry")
         return False
 
@@ -558,6 +583,29 @@ class ArticleScreen(Screen):
                 self.app.clear_status()
                 self.load_current(mark_read=True, reset_scroll=True)
                 return True
+        if (
+            isinstance(self.parent, EntryListScreen)
+            and self.parent.has_more
+        ):
+            moved = False
+
+            def on_more(cursor: int | None) -> None:
+                nonlocal moved
+                if cursor is None:
+                    self.app.set_status("No previous unread entry")
+                    return
+                self.parent.list.set_items(
+                    self.parent.list.items, cursor=cursor
+                )
+                self.app.clear_status()
+                self.load_current(mark_read=True, reset_scroll=True)
+                moved = True
+
+            if self.parent.request_more_unread(-1, on_more):
+                if self.parent._loading_more:
+                    self.app.set_status("Loading more entries…")
+                    return False
+                return moved
         self.app.set_status("No previous unread entry")
         return False
 
@@ -603,6 +651,20 @@ class ArticleScreen(Screen):
             self.scroll = max(0, min(marker_index, self.max_scroll))
         self.app.set_status(f"Link {number}: {url}")
         return True
+
+    def _link_number_for_key(self, key: Key) -> int | None:
+        name = str(key.name or "")
+        if name in _PAGE_NUMBER_KEYS:
+            return int(name)
+        bindings = self.app._effective_for(self.name, self.default_bindings)
+        for binding in bindings:
+            if binding.action != "select_link":
+                continue
+            keys = tuple(binding.keys)
+            if name in keys:
+                return keys.index(name) + 1
+            return None
+        return None
 
     def open_browser(self) -> None:
         url = ""
@@ -765,18 +827,24 @@ class ArticleScreen(Screen):
                 self.parent.next_feed(-1)
         elif action == "search":
             self.prompt_search()
+        elif action == "refresh":
+            if isinstance(self.parent, EntryListScreen):
+                self.parent.refresh_view()
+        elif action == "catchup":
+            if isinstance(self.parent, EntryListScreen):
+                self.parent.request_catchup_view()
         elif action == "toggle_read":
             self.toggle_read()
         elif action == "toggle_star":
             self.toggle_star()
         elif action == "select_link":
-            name = str(key.name or "")
-            if name in _PAGE_NUMBER_KEYS:
-                self.select_link(int(name))
-            else:
+            number = self._link_number_for_key(key)
+            if number is None:
                 self.app.set_status(
                     "Select a link with 1–9", error=True
                 )
+            else:
+                self.select_link(number)
         elif action == "browser":
             self.open_browser()
         elif action == "save":
@@ -790,9 +858,17 @@ class ArticleScreen(Screen):
         return True
 
     def command(self, name: str, args: str) -> bool:
-        if isinstance(self.parent, EntryListScreen):
-            return self.parent.command(name, args)
-        return False
+        if not isinstance(self.parent, EntryListScreen):
+            return False
+        if name == "search":
+            text = str(args).strip()
+            if text:
+                if self.parent._set_search(text) and self.app.current is self:
+                    self.app.pop_screen()
+            else:
+                self.prompt_search()
+            return True
+        return self.parent.command(name, args)
 
     def command_names(self) -> tuple[str, ...]:
         if isinstance(self.parent, EntryListScreen):

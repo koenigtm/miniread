@@ -119,6 +119,7 @@ class FakeClient:
         self.fetch_started = threading.Event()
         self.fetch_release = threading.Event()
         self.saved: list[int] = []
+        self.refreshed: list[tuple[str, int | None]] = []
 
     def _ref(self, entry_id: int) -> dict[str, Any]:
         for entry in self.entries_data:
@@ -229,6 +230,26 @@ class FakeClient:
         if self.fail_writes is not None:
             raise self.fail_writes
         self.saved.append(int(entry_id))
+
+    def refresh_feed(self, feed_id: int) -> None:
+        self.calls.append(("refresh_feed", {"feed_id": int(feed_id)}))
+        if self.fail_writes is not None:
+            raise self.fail_writes
+        self.refreshed.append(("feed", int(feed_id)))
+
+    def refresh_category(self, category_id: int) -> None:
+        self.calls.append(
+            ("refresh_category", {"category_id": int(category_id)})
+        )
+        if self.fail_writes is not None:
+            raise self.fail_writes
+        self.refreshed.append(("category", int(category_id)))
+
+    def refresh_all_feeds(self) -> None:
+        self.calls.append(("refresh_all_feeds", {}))
+        if self.fail_writes is not None:
+            raise self.fail_writes
+        self.refreshed.append(("all", None))
 
 
 def make_app(
@@ -662,6 +683,150 @@ def test_pager_search_returns_filtered_entry_list() -> None:
         assert parent.search == "alpha"
         assert app.wait_for_background(3.0)
         assert sorted(entry["id"] for entry in parent.entries) == [1, 3]
+    finally:
+        cache.close()
+
+
+def test_pager_search_command_matches_slash_and_empty_prompts() -> None:
+    entries = [
+        make_entry(1, title="Alpha item"),
+        make_entry(2, title="Beta item"),
+        make_entry(3, status="read", title="Alpha read item"),
+    ]
+    app, cache, _client = make_app(entries)
+    try:
+        parent, screen = open_article(
+            app, FakeFrame(rows=24), source=EntrySource.all_source()
+        )
+        # `:search TEXT` filters the parent entry list and returns to it,
+        # exactly like `/` on the pager.
+        app.execute_command("search alpha")
+        assert app.prompt is None
+        assert app.current is parent
+        assert screen not in app.screens
+        assert parent.view == "search"
+        assert parent.search == "alpha"
+        assert app.wait_for_background(3.0)
+        assert sorted(entry["id"] for entry in parent.entries) == [1, 3]
+
+        # Empty `:search` on the article opens the same prompt as `/`.
+        parent.list.set_items(parent.list.items, cursor=0)
+        app.handle_key(Key("ENTER"))
+        assert isinstance(app.current, ArticleScreen)
+        screen = app.current
+        assert app.wait_for_background(3.0)
+        app.execute_command("search")
+        assert app.prompt is not None
+        assert app.prompt.label == "/"
+        for char in "beta":
+            app.handle_key(Key(char, char))
+        app.handle_key(Key("ENTER"))
+        assert app.prompt is None
+        assert app.current is parent
+        assert screen not in app.screens
+        assert parent.search == "beta"
+        assert app.wait_for_background(3.0)
+        assert [entry["id"] for entry in parent.entries] == [2]
+    finally:
+        cache.close()
+
+
+def test_article_unread_pagination_loads_next_page() -> None:
+    entries = [
+        make_entry(
+            i,
+            title=f"Item {i}",
+            status="read" if i in (1, 2, 5) else "unread",
+            published_at=f"2026-12-{20 - i:02d}T10:00:00Z",
+            content=f"<p>Body {i}.</p>",
+        )
+        for i in range(1, 6)
+    ]
+    config = Config(reading=ReadingConfig(entry_page_size=2))
+    app, cache, client = make_app(entries, config)
+    try:
+        parent, screen = open_article(
+            app, FakeFrame(rows=24), source=EntrySource.all_source()
+        )
+        assert [e["id"] for e in parent.entries] == [1, 2]
+        assert screen.entry_id == 1
+        assert parent.has_more is True
+
+        # No unread on the loaded page after the cursor: ] requests page 2
+        # and advances to the first new unread entry there.
+        app.handle_key(Key("]", "]"))
+        assert app.wait_for_background(3.0)
+        assert [e["id"] for e in parent.entries] == [1, 2, 3, 4]
+        assert parent.list.cursor == 2
+        assert screen.entry_id == 3
+        more_calls = [
+            kwargs
+            for name, kwargs in client.calls
+            if name == "entries" and kwargs.get("offset") == 2
+        ]
+        assert more_calls
+        assert more_calls[-1]["limit"] == 2
+    finally:
+        cache.close()
+
+
+def test_article_select_link_rebinding_uses_binding_position() -> None:
+    html = (
+        '<p>First <a href="https://example.com/one">one</a>.</p>'
+        '<p>Second <a href="https://example.com/two">two</a>.</p>'
+    )
+    config = Config(keybindings={"article.select_link": ["x", "y"]})
+    app, cache, _client = make_app([make_entry(1, content=html)], config)
+    try:
+        _parent, screen = open_article(app, FakeFrame(rows=24))
+        assert screen.links == [
+            "https://example.com/one",
+            "https://example.com/two",
+        ]
+        app.handle_key(Key("x", "x"))
+        assert screen.selected_link == 1
+        assert "Link 1: https://example.com/one" in app.status_line()[0]
+        app.handle_key(Key("y", "y"))
+        assert screen.selected_link == 2
+        assert "Link 2: https://example.com/two" in app.status_line()[0]
+    finally:
+        cache.close()
+
+
+def test_article_refresh_and_catchup_bindings_use_parent() -> None:
+    feed = make_feed(11, "Example Feed")
+    entries = [
+        make_entry(1, title="One"),
+        make_entry(2, title="Two"),
+    ]
+    app, cache, client = make_app(entries)
+    try:
+        cache.store_feeds([feed])
+        cache.store_entries(entries)
+        parent, screen = open_article(
+            app, FakeFrame(), source=EntrySource.feed_source(feed)
+        )
+        assert app.wait_for_background(3.0)
+
+        app.handle_key(Key("R", "R"))
+        assert app.wait_for_background(3.0)
+        assert ("refresh_feed", {"feed_id": 11}) in client.calls
+        assert client.refreshed == [("feed", 11)]
+        assert "Refreshed Example Feed" in app.status_line()[0]
+
+        # :refresh keeps delegating to the parent command path.
+        app.execute_command("refresh all")
+        assert app.wait_for_background(3.0)
+        assert ("refresh_all_feeds", {}) in client.calls
+
+        # c opens the parent's catch-up confirmation and confirms it.
+        app.handle_key(Key("c", "c"))
+        assert app.confirm_state is not None
+        assert "Catch up all unread entries" in app.confirm_state.message
+        app.handle_key(Key("y", "y"))
+        assert app.wait_for_background(3.0)
+        assert client._ref(2)["status"] == "read"
+        assert "Caught up" in app.status_line()[0]
     finally:
         cache.close()
 
@@ -1109,6 +1274,8 @@ def test_article_default_bindings_match_manual() -> None:
     assert by_action["toggle_read"] == ("m",)
     assert set(by_action["toggle_star"]) == {"b", "*"}
     assert by_action["search"] == ("/",)
+    assert by_action["refresh"] == ("R",)
+    assert by_action["catchup"] == ("c",)
     assert by_action["select_link"] == tuple("123456789")
     assert by_action["browser"] == ("v",)
     assert by_action["save"] == ("w",)
@@ -1127,7 +1294,7 @@ def test_article_default_bindings_match_manual() -> None:
 def test_help_overlay_command_prompt_back_and_global_quit() -> None:
     app, cache, client = make_app([make_entry(1, content=long_content())])
     try:
-        frame = FakeFrame(cols=80, rows=12)
+        frame = FakeFrame(cols=120, rows=12)
         parent, screen = open_article(app, frame)
         app.render()
         app.handle_key(Key("j", "j"))

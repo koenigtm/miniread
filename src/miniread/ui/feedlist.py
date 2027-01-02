@@ -23,25 +23,27 @@ from ..http import NetworkError
 from ..tui.draw import ListRow, ScrollableList, clip_text, display_width
 from ..tui.input import Key
 from ..tui.term import ColorPair
+from .ordering import (
+    FEED_SORT_DEFAULT_DIRECTION,
+    FEED_SORT_ORDERS,
+    feed_sort_key,
+    parse_sort_args,
+    sort_feeds,
+)
 
 __all__ = [
+    "FEED_SORT_DEFAULT_DIRECTION",
     "FEED_SORT_ORDERS",
     "FeedListRow",
     "FeedListScreen",
     "FeedListSnapshot",
     "align_left_right",
+    "feed_sort_key",
     "format_age",
     "format_subscription",
     "make_cache_snapshot",
     "make_server_snapshot",
 ]
-
-FEED_SORT_ORDERS = ("title", "unread", "checked_at")
-_FEED_SORT_DEFAULT_DIRECTION = {
-    "title": "asc",
-    "unread": "desc",
-    "checked_at": "desc",
-}
 
 
 def align_left_right(left: str, right: str, width: int) -> str:
@@ -263,7 +265,7 @@ class FeedListScreen(Screen):
         Binding(
             "toggle_collapse",
             ("SPACE",),
-            "Collapse or expand the selected category",
+            "Collapse or expand category (on a feed: its parent, moving cursor there)",
         ),
         Binding(
             "view_unread_all",
@@ -283,6 +285,11 @@ class FeedListScreen(Screen):
         Binding("refresh_feed", ("r",), "Refresh selected feed or category (background)"),
         Binding("catchup", ("c",), "Catch up selected feed or category"),
         Binding("catchup_all", ("C",), "Catch up all feeds"),
+        Binding(
+            "mark_unread",
+            ("U",),
+            "Mark all entries in the selected feed or category unread",
+        ),
         Binding(
             "jump_category",
             ("1", "2", "3", "4", "5", "6", "7", "8", "9"),
@@ -382,10 +389,11 @@ class FeedListScreen(Screen):
         for category in categories:
             cat_id = category.get("id")
             rows.append(FeedListRow("category", category, None))
-            cat_feeds = sorted(
+            cat_feeds = sort_feeds(
                 grouped.get(cat_id, []),
-                key=self._feed_sort_key,
-                reverse=(self.direction == "desc"),
+                self.feed_unread,
+                self.order,
+                self.direction,
             )
             for feed in cat_feeds:
                 rows.append(FeedListRow("feed", category, feed))
@@ -405,17 +413,7 @@ class FeedListScreen(Screen):
         self.app._dirty = True
 
     def _feed_sort_key(self, feed: dict[str, Any]) -> Any:
-        title = str(feed.get("title") or "").casefold()
-        feed_id = _as_int(feed.get("id"), 0)
-        if self.order == "unread":
-            unread = int(self.feed_unread.get(feed_id, 0))
-            return (unread, title, feed_id)
-        if self.order == "checked_at":
-            checked = _parse_timestamp(feed.get("checked_at"))
-            if checked is None:
-                checked = datetime.min.replace(tzinfo=timezone.utc)
-            return (checked, title, feed_id)
-        return (title, feed_id)
+        return feed_sort_key(feed, self.order, self.feed_unread)
 
     def _visible_rows(self) -> list[FeedListRow]:
         visible: list[FeedListRow] = []
@@ -697,7 +695,7 @@ class FeedListScreen(Screen):
         except ValueError:
             index = -1
         self.order = FEED_SORT_ORDERS[(index + 1) % len(FEED_SORT_ORDERS)]
-        self.direction = _FEED_SORT_DEFAULT_DIRECTION[self.order]
+        self.direction = FEED_SORT_DEFAULT_DIRECTION[self.order]
         self.app.feed_sort_order = self.order
         self.app.feed_sort_direction = self.direction
         self._resort()
@@ -853,6 +851,11 @@ class FeedListScreen(Screen):
         )
 
     def _catchup_category(self, category: dict[str, Any]) -> None:
+        if category.get("id") is None:
+            self.app.set_status(
+                "Cannot catch up an uncategorized placeholder", error=True
+            )
+            return
         category_id = _as_int(category.get("id"))
         title = str(category.get("title") or category_id)
         client = self.app.client
@@ -927,14 +930,174 @@ class FeedListScreen(Screen):
                 f"Catch up feed {title!r} ({unread} unread)?",
                 lambda: self._catchup_feed(feed),
             )
-        else:
-            title = str(row.category.get("title") or row.category.get("id"))
-            unread = self._category_unread(row.category.get("id"))
-            category = dict(row.category)
-            self.app.request_confirm(
-                f"Catch up category {title!r} ({unread} unread)?",
-                lambda: self._catchup_category(category),
+            return
+        if row.kind != "category":
+            self.app.set_status(
+                "Select a feed or category to catch up", error=True
             )
+            return
+        if row.category.get("id") is None:
+            self.app.set_status(
+                "Cannot catch up an uncategorized placeholder", error=True
+            )
+            return
+        title = str(row.category.get("title") or row.category.get("id"))
+        unread = self._category_unread(row.category.get("id"))
+        category = dict(row.category)
+        self.app.request_confirm(
+            f"Catch up category {title!r} ({unread} unread)?",
+            lambda: self._catchup_category(category),
+        )
+
+    # -- bulk mark unread ----------------------------------------------
+    @staticmethod
+    def _read_entry_ids(fetch_page: Any) -> list[int]:
+        ids: list[int] = []
+        offset = 0
+        while True:
+            page = fetch_page(offset)
+            if not isinstance(page, dict):
+                break
+            entries = page.get("entries")
+            if not isinstance(entries, list) or not entries:
+                break
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("id") is not None:
+                    ids.append(_as_int(entry.get("id")))
+            offset += len(entries)
+            raw_total = page.get("total")
+            if raw_total is not None and offset >= _as_int(raw_total, len(ids)):
+                break
+        return ids
+
+    def _mark_feed_unread(self, feed: dict[str, Any]) -> None:
+        feed_id = _as_int(feed.get("id"))
+        title = str(feed.get("title") or feed_id)
+        client = self.app.client
+        cache = self.app.cache
+
+        def work() -> tuple[int, FeedListSnapshot]:
+            ids = self._read_entry_ids(
+                lambda offset: client.feed_entries(
+                    feed_id, status="read", limit=1000, offset=offset
+                )
+            )
+            if ids:
+                for start in range(0, len(ids), 1000):
+                    client.set_entries_status(
+                        ids[start : start + 1000], "unread"
+                    )
+                cache.set_entries_status(ids, "unread", queue=False)
+            snapshot = self._fetch_snapshot(client, cache)
+            return len(ids), snapshot
+
+        def on_success(result: tuple[int, FeedListSnapshot]) -> None:
+            count, snapshot = result
+            self._server_ok = True
+            self.apply_snapshot(snapshot)
+            if count:
+                self.app.set_status(
+                    f"Marked {count} entries unread in {title}"
+                )
+            else:
+                self.app.set_status(f"No read entries in {title}")
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"Mark unread {title} failed: {_error_text(error)}",
+                error=True,
+            )
+
+        self.app.start_background(
+            f"feedlist_mark_unread_feed_{feed_id}",
+            f"Marking {title} unread…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def _mark_category_unread(self, category: dict[str, Any]) -> None:
+        if category.get("id") is None:
+            self.app.set_status(
+                "Cannot mark an uncategorized placeholder unread", error=True
+            )
+            return
+        category_id = _as_int(category.get("id"))
+        title = str(category.get("title") or category_id)
+        client = self.app.client
+        cache = self.app.cache
+
+        def work() -> tuple[int, FeedListSnapshot]:
+            ids = self._read_entry_ids(
+                lambda offset: client.category_entries(
+                    category_id, status="read", limit=1000, offset=offset
+                )
+            )
+            if ids:
+                for start in range(0, len(ids), 1000):
+                    client.set_entries_status(
+                        ids[start : start + 1000], "unread"
+                    )
+                cache.set_entries_status(ids, "unread", queue=False)
+            snapshot = self._fetch_snapshot(client, cache)
+            return len(ids), snapshot
+
+        def on_success(result: tuple[int, FeedListSnapshot]) -> None:
+            count, snapshot = result
+            self._server_ok = True
+            self.apply_snapshot(snapshot)
+            if count:
+                self.app.set_status(
+                    f"Marked {count} entries unread in {title}"
+                )
+            else:
+                self.app.set_status(f"No read entries in {title}")
+
+        def on_error(error: BaseException) -> None:
+            self.app.set_status(
+                f"Mark unread {title} failed: {_error_text(error)}",
+                error=True,
+            )
+
+        self.app.start_background(
+            f"feedlist_mark_unread_category_{category_id}",
+            f"Marking {title} unread…",
+            work,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def request_mark_unread_selected(self) -> None:
+        row = self._selected_row()
+        if row is None:
+            self.app.set_status(
+                "Select a feed or category to mark unread", error=True
+            )
+            return
+        if row.kind == "feed" and row.feed is not None:
+            feed = dict(row.feed)
+            title = str(feed.get("title") or feed.get("id"))
+            self.app.request_confirm(
+                f"Mark all entries in feed {title!r} unread?",
+                lambda: self._mark_feed_unread(feed),
+            )
+            return
+        if row.kind != "category":
+            self.app.set_status(
+                "Select a feed or category to mark unread", error=True
+            )
+            return
+        if row.category.get("id") is None:
+            self.app.set_status(
+                "Cannot mark an uncategorized placeholder unread", error=True
+            )
+            return
+        category = dict(row.category)
+        title = str(category.get("title") or category.get("id"))
+        self.app.request_confirm(
+            f"Mark all entries in category {title!r} unread?",
+            lambda: self._mark_category_unread(category),
+        )
 
     def request_catchup_all(self) -> None:
         self.app.request_confirm(
@@ -1165,6 +1328,11 @@ class FeedListScreen(Screen):
             self.app.set_status("Nothing selected", error=True)
             return
         if row.kind == "category":
+            if row.category.get("id") is None:
+                self.app.set_status(
+                    "Cannot rename an uncategorized placeholder", error=True
+                )
+                return
             self._prompt_rename_category(row.category)
             return
         if row.feed is None:
@@ -1318,6 +1486,11 @@ class FeedListScreen(Screen):
         )
 
     def _prompt_rename_category(self, category: dict[str, Any]) -> None:
+        if category.get("id") is None:
+            self.app.set_status(
+                "Cannot rename an uncategorized placeholder", error=True
+            )
+            return
         category_id = _as_int(category.get("id"))
         current_title = str(category.get("title") or "")
 
@@ -1675,36 +1848,10 @@ class FeedListScreen(Screen):
         return ("search", "refresh", "catchup", "sort")
 
     def _command_sort(self, args: str) -> None:
-        parts = args.split()
-        if not parts:
-            self.app.set_status(
-                "sort: expected ORDER [asc|desc]", error=True
-            )
-            return
-        raw_order = parts[0].strip().lower()
-        aliases = {
-            "title": "title",
-            "name": "title",
-            "feed": "title",
-            "unread": "unread",
-            "checked_at": "checked_at",
-            "checked": "checked_at",
-            "age": "checked_at",
-            "updated_at": "checked_at",
-        }
-        order = aliases.get(raw_order)
-        if order is None:
-            self.app.set_status(
-                f"sort: invalid order {parts[0]!r}", error=True
-            )
-            return
-        direction = (
-            parts[1].strip().lower() if len(parts) > 1 else self.direction
-        )
-        if direction not in ("asc", "desc"):
-            self.app.set_status(
-                f"sort: invalid direction {parts[1]!r}", error=True
-            )
+        try:
+            order, direction = parse_sort_args("feed", args)
+        except ValueError as exc:
+            self.app.set_status(f"sort: {exc}", error=True)
             return
         self.order = order
         self.direction = direction
@@ -1782,10 +1929,21 @@ class FeedListScreen(Screen):
                         return True
                     feed = dict(row.feed)
                     self.app.request_confirm(
-                        f"Catch up feed {feed.get('title')!r}?", 
+                        f"Catch up feed {feed.get('title')!r}?",
                         lambda: self._catchup_feed(feed),
                     )
                 else:
+                    if row.kind != "category":
+                        self.app.set_status(
+                            "catchup: select a category", error=True
+                        )
+                        return True
+                    if row.category.get("id") is None:
+                        self.app.set_status(
+                            "Cannot catch up an uncategorized placeholder",
+                            error=True,
+                        )
+                        return True
                     category = dict(row.category)
                     self.app.request_confirm(
                         f"Catch up category {category.get('title')!r}?",
@@ -1800,7 +1958,13 @@ class FeedListScreen(Screen):
                 )
                 return True
             category = self.resolve_category(arg)
-            if category is not None and category.get("id") is not None:
+            if category is not None:
+                if category.get("id") is None:
+                    self.app.set_status(
+                        "Cannot catch up an uncategorized placeholder",
+                        error=True,
+                    )
+                    return True
                 cat = dict(category)
                 self.app.request_confirm(
                     f"Catch up category {cat.get('title')!r}?",
@@ -1849,9 +2013,21 @@ class FeedListScreen(Screen):
             self.request_catchup_selected()
         elif action == "catchup_all":
             self.request_catchup_all()
+        elif action == "mark_unread":
+            self.request_mark_unread_selected()
         elif action == "jump_category":
-            if key.name.isdigit():
-                self.jump_category(int(key.name))
+            name = key.name
+            if len(name) == 1 and name.isdigit():
+                self.jump_category(int(name))
+            else:
+                for binding in self.app._effective_for(
+                    self.name, self.default_bindings
+                ):
+                    if binding.action != "jump_category":
+                        continue
+                    if name in binding.keys:
+                        self.jump_category(binding.keys.index(name) + 1)
+                    break
         elif action == "reload":
             self.request_server_load(initial=False)
         elif action == "search":

@@ -15,12 +15,18 @@ import shlex
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from ..app import Binding, Screen
 from ..http import NetworkError
 from ..tui.draw import ListRow, ScrollableList, clip_text, display_width
 from ..tui.input import Key
+from .ordering import (
+    ENTRY_SORT_DEFAULT_DIRECTION,
+    ENTRY_SORT_ORDERS,
+    ordered_feeds,
+    parse_sort_args,
+)
 
 __all__ = [
     "EntryListScreen",
@@ -32,7 +38,8 @@ __all__ = [
     "spawn_browser",
 ]
 
-ORDERS = ("published_at", "updated_at", "title", "unread")
+ORDERS = ENTRY_SORT_ORDERS
+_MORE_UNREAD = "unread"
 
 # Internal sort names mapped to the server's accepted ``order`` values.
 # Miniflux 2.3.x has no "updated_at" order; its updated timestamp column is
@@ -209,9 +216,18 @@ class EntryListScreen(Screen):
         Binding("cycle_order", ("o",), "Cycle sort order"),
         Binding("reverse_sort", ("S",), "Reverse sort direction"),
         Binding("search", ("/",), "Search entries"),
-        Binding("refresh", ("R",), "Refresh this feed and reload the list"),
+        Binding(
+            "refresh",
+            ("R",),
+            "Refresh the current feed or category (or all feeds) and reload",
+        ),
+        Binding("reload", ("L", "F5"), "Reload entry list from server"),
         Binding("catchup", ("c",), "Catch up all entries in this view"),
-        Binding("fetch_content", ("r",), "Fetch full content from the server"),
+        Binding(
+            "fetch_content",
+            ("r",),
+            "Fetch full content from the original site",
+        ),
         Binding("browser", ("v",), "Open the selected entry in the browser"),
         Binding("save", ("w",), "Save the entry (server-side integration)"),
     )
@@ -246,6 +262,9 @@ class EntryListScreen(Screen):
         self._job_seq = 0
         self._loading_more = False
         self._more_move: int | str = 1
+        self._more_callback: Callable[[int | None], None] | None = None
+        self._more_unread_direction = 1
+        self._search_base_view = "all"
         self._search_history: list[str] = []
 
     # -- lifecycle ------------------------------------------------------
@@ -262,6 +281,7 @@ class EntryListScreen(Screen):
     def _reset_and_reload(self) -> None:
         self._generation += 1
         self._loading_more = False
+        self._more_callback = None
         self.entries = []
         self.total = 0
         self.offset = 0
@@ -282,7 +302,18 @@ class EntryListScreen(Screen):
         return self.view
 
     def _status_filter(self) -> str | None:
-        return "unread" if self.view == "unread" else None
+        if self.view == "unread":
+            return "unread"
+        if self.view == "search" and self._search_base_view == "unread":
+            return "unread"
+        return None
+
+    def _starred_filter(self) -> bool | None:
+        if self.view == "starred":
+            return True
+        if self.view == "search" and self._search_base_view == "starred":
+            return True
+        return None
 
     def _source_filters(self) -> dict[str, Any]:
         filters: dict[str, Any] = {}
@@ -305,7 +336,7 @@ class EntryListScreen(Screen):
             "direction": self.direction,
             "limit": self.page_size if limit is None else int(limit),
             "offset": int(offset),
-            "starred": True if self.view == "starred" else None,
+            "starred": self._starred_filter(),
             "search": self.search or None,
         }
         filters.update(self._source_filters())
@@ -326,7 +357,7 @@ class EntryListScreen(Screen):
             "direction": self.direction,
             "limit": self.page_size if limit is None else int(limit),
             "offset": int(offset),
-            "starred": True if self.view == "starred" else None,
+            "starred": self._starred_filter(),
             "search": self.search or None,
         }
         if self.source.kind == "feed" and self.source.feed is not None:
@@ -483,6 +514,9 @@ class EntryListScreen(Screen):
     def refresh_from_server(self) -> None:
         self.load_from_server()
 
+    def reload_view(self) -> None:
+        self.load_from_server()
+
     # -- pagination / load more ----------------------------------------
     @property
     def has_more(self) -> bool:
@@ -492,11 +526,17 @@ class EntryListScreen(Screen):
         self._job_seq += 1
         return f"{prefix}_{self._generation}_{self._job_seq}"
 
-    def _request_more(self, move: int | str = 1) -> bool:
+    def _request_more(
+        self,
+        move: int | str = 1,
+        *,
+        callback: Callable[[int | None], None] | None = None,
+    ) -> bool:
         if not self.has_more or self._loading_more:
             return False
         self._loading_more = True
         self._more_move = move
+        self._more_callback = callback
         offset = len(self.entries)
         if self.offline:
             try:
@@ -505,6 +545,7 @@ class EntryListScreen(Screen):
                 )
             except Exception as exc:
                 self._loading_more = False
+                self._more_callback = None
                 self.app.set_status(f"Load more failed: {_error_text(exc)}", error=True)
                 return False
             self._append_more_page(page, move, from_server=False)
@@ -529,24 +570,39 @@ class EntryListScreen(Screen):
             if generation != self._generation:
                 return
             self._loading_more = False
+            self._more_callback = None
             message = _error_text(error)
             if isinstance(error, NetworkError):
                 self.offline = True
                 self._from_cache = True
             self.app.set_status(f"Load more failed: {message}", error=True)
 
-        return self.app.start_background(
+        started = self.app.start_background(
             self._next_job_name("entrylist_more"),
             "Loading more entries…",
             work,
             on_success=on_success,
             on_error=on_error,
         )
+        if not started:
+            self._loading_more = False
+            self._more_callback = None
+        return started
+
+    def request_more_unread(
+        self,
+        direction: int,
+        callback: Callable[[int | None], None] | None = None,
+    ) -> bool:
+        self._more_unread_direction = 1 if int(direction) > 0 else -1
+        return self._request_more(_MORE_UNREAD, callback=callback)
 
     def _append_more_page(
         self, page: dict[str, Any], move: int | str, *, from_server: bool
     ) -> None:
         self._loading_more = False
+        callback = self._more_callback if move == _MORE_UNREAD else None
+        self._more_callback = None
         old_count = len(self.entries)
         raw_entries = page.get("entries") if isinstance(page, dict) else None
         if not isinstance(raw_entries, list):
@@ -569,17 +625,34 @@ class EntryListScreen(Screen):
             self._from_cache = False
         width = self._last_width if self._last_width > 0 else 80
         self._rebuild_items(width)
+        unread_cursor: int | None = None
+        if new_entries and move == _MORE_UNREAD:
+            indices = range(old_count, len(self.entries))
+            if self._more_unread_direction < 0:
+                indices = range(len(self.entries) - 1, old_count - 1, -1)
+            for index in indices:
+                if str(self.entries[index].get("status") or "unread") != "read":
+                    unread_cursor = index
+                    break
         if new_entries:
             if move == "down":
                 cursor = old_count
             elif move == "end":
                 cursor = len(self.entries) - 1
+            elif move == _MORE_UNREAD:
+                cursor = (
+                    unread_cursor
+                    if unread_cursor is not None
+                    else max(0, min(old_count, len(self.entries) - 1))
+                )
             else:
                 cursor = max(0, min(old_count, len(self.entries) - 1))
             self.list.set_items(self.list.items, cursor=cursor)
             self.app.set_status(f"Loaded {len(new_entries)} more entries")
         else:
             self.app.set_status("No more entries")
+        if callback is not None:
+            callback(unread_cursor)
 
     # -- marks / optimistic write-through ------------------------------
     def _entry_at_cursor(self) -> dict[str, Any] | None:
@@ -910,7 +983,7 @@ class EntryListScreen(Screen):
         if not self.entries:
             self.app.set_status("No entries", error=True)
             return
-        if self.view == "unread":
+        if self._status_filter() == "unread":
             self.app.set_status("No read entries in view")
             return
         label = self._view_label()
@@ -920,7 +993,7 @@ class EntryListScreen(Screen):
         )
 
     def _cached_read_ids(self) -> list[int]:
-        if self.view == "unread":
+        if self._status_filter() == "unread":
             return []
         cache = self.app.cache
         filters: dict[str, Any] = {
@@ -929,7 +1002,7 @@ class EntryListScreen(Screen):
             "direction": self.direction,
             "feed_id": self._source_filters().get("feed_id"),
             "category_id": self._source_filters().get("category_id"),
-            "starred": True if self.view == "starred" else None,
+            "starred": self._starred_filter(),
             "search": self.search or None,
         }
         try:
@@ -939,7 +1012,7 @@ class EntryListScreen(Screen):
         return [int(entry["id"]) for entry in rows]
 
     def _fetch_read_ids(self) -> list[int]:
-        if self.view == "unread":
+        if self._status_filter() == "unread":
             return []
         ids: list[int] = []
         offset = 0
@@ -1048,6 +1121,22 @@ class EntryListScreen(Screen):
             return
         count = len(self.entries)
         start = max(0, min(self.list.cursor, count - 1))
+        for step in range(1, count):
+            index = start + direction * step
+            if index < 0 or index >= count:
+                break
+            if str(self.entries[index].get("status") or "unread") != "read":
+                self.list.set_items(self.list.items, cursor=index)
+                return
+        if direction > 0 and self.has_more:
+            def on_more(cursor: int | None) -> None:
+                if cursor is None:
+                    self.app.set_status("No unread entries")
+
+            if self.request_more_unread(1, on_more):
+                if self._loading_more:
+                    self.app.set_status("Loading more entries…")
+                return
         for step in range(1, count + 1):
             index = (start + direction * step) % count
             if str(self.entries[index].get("status") or "unread") != "read":
@@ -1058,8 +1147,13 @@ class EntryListScreen(Screen):
     def next_feed(self, direction: int) -> None:
         cache = self.app.cache
         try:
-            feeds = [dict(feed) for feed in cache.feeds()]
             counts = cache.unread_counts().feeds
+            feeds = ordered_feeds(
+                cache.feeds(),
+                counts,
+                self.app.feed_sort_order,
+                self.app.feed_sort_direction,
+            )
         except Exception as exc:
             self.app.set_status(
                 f"Cannot switch feed: {_error_text(exc)}", error=True
@@ -1068,20 +1162,6 @@ class EntryListScreen(Screen):
         if not feeds:
             self.app.set_status("No feeds available", error=True)
             return
-
-        def category_title(feed: dict[str, Any]) -> str:
-            category = feed.get("category")
-            if isinstance(category, dict):
-                return str(category.get("title") or "")
-            return ""
-
-        feeds.sort(
-            key=lambda feed: (
-                category_title(feed).casefold(),
-                str(feed.get("title") or "").casefold(),
-                int(feed.get("id") or 0),
-            )
-        )
         current_id: int | None = None
         if self.source.kind == "feed" and self.source.feed is not None:
             try:
@@ -1147,7 +1227,9 @@ class EntryListScreen(Screen):
         except ValueError:
             index = -1
         self.order = ORDERS[(index + 1) % len(ORDERS)]
+        self.direction = ENTRY_SORT_DEFAULT_DIRECTION[self.order]
         self.app.sort_order = self.order
+        self.app.sort_direction = self.direction
         self._reset_and_reload()
         self.app.set_status(f"Sort: {self.order} {self.direction}")
 
@@ -1162,6 +1244,8 @@ class EntryListScreen(Screen):
         if not text:
             self.app.set_status("Search cancelled")
             return False
+        if self.view in ("unread", "all", "starred"):
+            self._search_base_view = self.view
         self.search = text
         self.view = "search"
         if text not in self._search_history:
@@ -1188,7 +1272,7 @@ class EntryListScreen(Screen):
             "direction": self.direction,
             "feed_id": self._source_filters().get("feed_id"),
             "category_id": self._source_filters().get("category_id"),
-            "starred": True if self.view == "starred" else None,
+            "starred": self._starred_filter(),
             "search": self.search or None,
         }
         try:
@@ -1477,6 +1561,8 @@ class EntryListScreen(Screen):
         return None
 
     def _refresh_target(self) -> tuple[str, int | None, str]:
+        if self.source.kind == "search":
+            return ("reload", None, self.source.title)
         if self.source.kind == "feed" and self.source.feed is not None:
             return ("feed", int(self.source.feed.get("id")), self.source.title)
         if self.source.kind == "category" and self.source.category is not None:
@@ -1501,7 +1587,7 @@ class EntryListScreen(Screen):
                 client.refresh_feed(int(target_id))
             elif kind == "category" and target_id is not None:
                 client.refresh_category(int(target_id))
-            else:
+            elif kind == "all":
                 client.refresh_all_feeds()
             page = self._server_fetch(offset=0, limit=self.page_size)
             cache.store_entry_page(page)
@@ -1511,22 +1597,29 @@ class EntryListScreen(Screen):
             if generation != self._generation:
                 return
             self._apply_server_page(page)
-            self.app.set_status(
-                f"Refreshed {label} — {len(self.entries)} entries"
-            )
+            if kind == "reload":
+                self.app.set_status(
+                    f"Reloaded {label} — {len(self.entries)} entries"
+                )
+            else:
+                self.app.set_status(
+                    f"Refreshed {label} — {len(self.entries)} entries"
+                )
             if cache.pending_count():
                 self.app.flush_pending_writes()
 
         def on_error(error: BaseException) -> None:
             if generation != self._generation:
                 return
+            verb = "Reload" if kind == "reload" else "Refresh"
             self.app.set_status(
-                f"Refresh failed: {_error_text(error)}", error=True
+                f"{verb} failed: {_error_text(error)}", error=True
             )
 
+        label_verb = "Reloading" if kind == "reload" else "Refreshing"
         self.app.start_background(
             self._next_job_name("entrylist_refresh"),
-            f"Refreshing {label}…",
+            f"{label_verb} {label}…",
             work,
             on_success=on_success,
             on_error=on_error,
@@ -1589,35 +1682,10 @@ class EntryListScreen(Screen):
         )
 
     def _command_sort(self, args: str) -> None:
-        parts = args.split()
-        if not parts:
-            self.app.set_status(
-                "sort: expected ORDER [asc|desc]", error=True
-            )
-            return
-        raw_order = parts[0].strip().lower()
-        aliases = {
-            "published_at": "published_at",
-            "published": "published_at",
-            "updated_at": "updated_at",
-            "updated": "updated_at",
-            "changed_at": "updated_at",
-            "title": "title",
-            "unread": "unread",
-        }
-        order = aliases.get(raw_order)
-        if order is None:
-            self.app.set_status(
-                f"sort: invalid order {parts[0]!r}", error=True
-            )
-            return
-        direction = (
-            parts[1].strip().lower() if len(parts) > 1 else self.direction
-        )
-        if direction not in ("asc", "desc"):
-            self.app.set_status(
-                f"sort: invalid direction {parts[1]!r}", error=True
-            )
+        try:
+            order, direction = parse_sort_args("entry", args)
+        except ValueError as exc:
+            self.app.set_status(f"sort: {exc}", error=True)
             return
         self.order = order
         self.direction = direction
@@ -1678,6 +1746,8 @@ class EntryListScreen(Screen):
             self.prompt_search()
         elif action == "refresh":
             self.refresh_view()
+        elif action == "reload":
+            self.reload_view()
         elif action == "catchup":
             self.request_catchup_view()
         elif action == "fetch_content":
@@ -1761,7 +1831,18 @@ class EntryListScreen(Screen):
                         "catchup: current view is not a feed", error=True
                     )
                     return True
-                self.request_catchup_view()
+                try:
+                    feed_id = int(self.source.feed.get("id"))
+                except (TypeError, ValueError):
+                    feed_id = None
+                if feed_id is None:
+                    self.app.set_status(
+                        "catchup: feed has no id", error=True
+                    )
+                    return True
+                self.request_catchup_target(
+                    "feed", feed_id, self.source.title
+                )
                 return True
             if lowered == "category":
                 if (
@@ -1772,7 +1853,18 @@ class EntryListScreen(Screen):
                         "catchup: current view is not a category", error=True
                     )
                     return True
-                self.request_catchup_view()
+                try:
+                    category_id = int(self.source.category.get("id"))
+                except (TypeError, ValueError):
+                    category_id = None
+                if category_id is None:
+                    self.app.set_status(
+                        "catchup: category has no id", error=True
+                    )
+                    return True
+                self.request_catchup_target(
+                    "category", category_id, self.source.title
+                )
                 return True
             feed = self._resolve_feed(arg)
             if feed is not None:

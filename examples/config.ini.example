@@ -37,15 +37,17 @@ timeout = 15
 # Falls back to $BROWSER (with %u appended if absent), then xdg-open %u.
 browser = xdg-open %u
 
-# Initial entry ordering: published_at, updated_at or title.
+# Initial entry ordering: published_at, updated_at, title or unread.
+# On Miniflux the updated_at order is sent as the server's changed_at.
 sort_order = published_at
 
 # Initial sort direction: asc or desc.
 sort_direction = desc
 
 # Initial feed-list ordering within each category: title, unread or
-# checked_at (last refresh time).  Use o / S on the feed list to cycle
-# and reverse this interactively, or :sort ORDER [asc|desc].
+# checked_at (last refresh time).  Also controls the feed order used by
+# N/P on the entry list and article pager.  Use o / S on the feed list
+# to cycle and reverse this interactively, or :sort ORDER [asc|desc].
 feed_sort_order = title
 feed_sort_direction = asc
 
@@ -70,11 +72,15 @@ html_renderer =
 
 [keybindings]
 # Override keybindings with: screen.action = key1, key2
-# (the first key is the primary binding; see MANUAL.md for all actions).
-# Screens: global, feedlist, entrylist, article, help.
+# (the first key is the primary binding; the live help screen shows the
+# action identifiers and current keys; see MANUAL.md for all actions).
+# Screens: global, feedlist, entrylist, article, help, error.
 # Examples:
-# entrylist.open = o, RET
+# entrylist.open = l, RET
 # feedlist.refresh = R
+#
+# Unknown actions/keys, duplicate keys, and conflicts between a screen
+# binding and a global binding are rejected at startup.
 #
 # A few control-key chords are unavoidably aliased by terminals:
 # C-h/C-i/C-j/C-m overlap BACKSPACE/TAB/ENTER and cannot be bound distinctly.

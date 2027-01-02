@@ -79,7 +79,7 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
         help_screen = application.current
         assert isinstance(help_screen, HelpScreen)
         assert help_screen.parent is not None
-        frame = FakeFrame()
+        frame = FakeFrame(cols=140)
         application.frame = frame
         application.render()
         assert frame.header == "Help — Feed list"
@@ -90,6 +90,15 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
         assert "Open the command prompt" in joined
         assert "Quit miniread" in joined
         assert "Feed list" in rows
+        assert "Help" in rows
+        for action_id in (
+            "global.back",
+            "feedlist.refresh",
+            "feedlist.open",
+            "help.down",
+            "help.up",
+        ):
+            assert action_id in joined
         for fragment in (
             "Refresh all feeds (background)",
             "Refresh selected feed or category (background)",
@@ -108,7 +117,7 @@ def test_help_lists_global_and_feedlist_bindings_from_live_keymap() -> None:
             "Delete selected feed or empty category",
             "Export all feeds as OPML to a file",
             "Import feeds from an OPML file",
-            "Collapse or expand the selected category",
+            "Collapse or expand category (on a feed: its parent, moving cursor there)",
             "Toggle unread only / all categories and feeds",
             "Page up",
             "Page down",
@@ -220,7 +229,7 @@ def test_help_reflects_config_overrides_at_render_time_and_narrow_resize() -> No
         application.render()
         joined = "\n".join(row.text for row in help_screen.list.items)
         assert "w" in joined
-        assert "Refresh all feeds" in joined
+        assert "feedlist.refresh" in joined
         assert all(len(row.text) <= 30 for row in help_screen.list.items)
     finally:
         cache.close()
@@ -290,11 +299,77 @@ def test_help_on_help_does_not_stack_and_Q_still_quits() -> None:
 
 def test_build_help_lines_handles_empty_bindings() -> None:
     class EmptyApp:
-        def binding_sections(self, screen: Any) -> list[tuple[str, list[tuple[str, str]]]]:
+        def binding_sections(
+            self, screen: Any, *, extra_screens: Any = ()
+        ) -> list[tuple[str, list[tuple[str, str, str]]]]:
             return [("Global keys", [])]
 
     lines = build_help_lines(EmptyApp(), None, 40)
     assert lines[0].text == "Global keys"
+
+
+def test_build_help_lines_renders_keys_action_and_description_columns() -> None:
+    class FakeApp:
+        def binding_sections(
+            self, screen: Any, *, extra_screens: Any = ()
+        ) -> list[tuple[str, list[tuple[str, str, str]]]]:
+            return [
+                (
+                    "Global keys",
+                    [("q", "back", "Leave this screen")],
+                )
+            ]
+
+    lines = build_help_lines(FakeApp(), None, 80)
+    assert lines[0].text == "Global keys"
+    assert "q" in lines[1].text
+    assert "back" in lines[1].text
+    assert "Leave this screen" in lines[1].text
+    narrow = build_help_lines(FakeApp(), None, 12)
+    assert all(len(row.text) <= 12 for row in narrow)
+
+
+def test_help_shows_help_overrides_live_and_stays_clipped() -> None:
+    cache = Cache(":memory:")
+    try:
+        config = Config(keybindings={"help.down": ["x"]})
+        application = App(config, FakeClient(), cache)
+        application.open_feedlist()
+        application.wait_for_background(2.0)
+        application.handle_key(Key("?", "?"))
+        help_screen = application.current
+        assert isinstance(help_screen, HelpScreen)
+        application.frame = FakeFrame(cols=80)
+        application.render()
+        rows = [row.text for row in help_screen.list.items]
+        joined = "\n".join(rows)
+        assert "help.down" in joined
+        down_line = next(row for row in rows if "help.down" in row)
+        key_column = down_line.split("help.down")[0]
+        assert "x" in key_column
+        assert "j" not in key_column
+        assert "Scroll down" in down_line
+
+        # Live config mutation is reflected on the next render.
+        application._config_keybindings["help"]["down"] = ("w",)
+        application.frame = FakeFrame(cols=30)
+        application.render()
+        rows = [row.text for row in help_screen.list.items]
+        assert all(len(row) <= 30 for row in rows)
+        down_line = next(row for row in rows if "help.down" in row)
+        key_column = down_line.split("help.down")[0]
+        assert "w" in key_column
+        assert "x" not in key_column
+
+        narrow = build_help_lines(
+            application,
+            help_screen.parent,
+            18,
+            extra_screens=(help_screen,),
+        )
+        assert all(len(row.text) <= 18 for row in narrow)
+    finally:
+        cache.close()
 
 
 def test_binding_keys_text_uses_label_for_grouped_keys() -> None:

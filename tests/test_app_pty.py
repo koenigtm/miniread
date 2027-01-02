@@ -1289,7 +1289,7 @@ def test_pty_checkpoint5_feed_list_help_entries_refresh_and_quit(
             and "Global keys" in t
             and "Refresh all feeds (background)" in t
             and "Refresh selected feed or category (background)" in t
-            and "Collapse or expand the selected category" in t
+            and "Collapse or expand category" in t
             and "Page down" in t
         )
         proc.send("G")

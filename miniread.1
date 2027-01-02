@@ -1,4 +1,4 @@
-.TH MINIREAD 1 "December 2026" "miniread 0.1.0" "User Commands"
+.TH MINIREAD 1 "January 2027" "miniread 0.1.0" "User Commands"
 .SH NAME
 miniread \- console client for the Miniflux feed reader
 .SH SYNOPSIS
@@ -58,11 +58,16 @@ immediately with cached data when available, marked
 in the header, while the server load runs in the background with a
 progress indicator on the status line.
 .PP
-If the initial connection fails, an error box offers to continue from
-the local cache
+If the initial connection fails, a modal error box offers to continue
+from the local cache
 .RB ( y )
 or quit
-.RB ( n ).
+.RB ( n " or " Q );
+global keys do not act while it is open, and its bindings can be
+changed through the
+.B error
+screen in
+.BR [keybindings] .
 .PP
 Exit status is 0 on normal exit, 2 for configuration, token, missing
 dependency, non-TTY or cache-rebuild errors (with a one-line
@@ -148,10 +153,17 @@ Jump to the next / previous feed with unread entries (wraps).
 Cycle feed sort order:
 .BR title ,
 .BR unread ,
-.BR checked_at .
+.BR checked_at ,
+resetting the direction to that order's default
+.RB ( title
+ascending;
+.B unread
+and
+.B checked_at
+descending).
 .TP
 .B S
-Reverse the feed sort direction.
+Reverse the feed sort direction only.
 .TP
 .B R
 Refresh all feeds in the background.
@@ -165,6 +177,12 @@ is on a category row.
 .TP
 .B C
 Catch up all feeds.
+.TP
+.B U
+Mark all read entries in the selected feed or category unread (asks
+for confirmation unless
+.B confirm_catchup
+is false).
 .TP
 .BR 1 "\-" 9
 Jump to the n-th category in sorted order.
@@ -206,6 +224,33 @@ is reserved for collapsing/expanding categories on the feed list, so
 page down there uses
 .BR PgDn / f
 only (the one intentional page-key asymmetry).
+.PP
+Feeds without a server category appear under a synthetic
+.B Uncategorized
+row.  That placeholder is not a real category: open, refresh, catch-up,
+rename, delete and bulk mark-unread refuse it with a status error and
+make no server call; operate on the feed rows inside it instead.
+.PP
+Feed sort aliases match
+.BR :sort :
+.B title
+also accepts
+.B name
+and
+.BR feed ,
+while
+.B checked_at
+also accepts
+.BR checked ,
+.BR age ,
+.BR updated_at ,
+and
+.BR updated .
+On the feed list
+.B updated_at
+means last-checked time; on the entry list it names the Miniflux
+.B changed_at
+order.
 .SS Entry list (article list)
 One line per entry shows a flag, feed title, date and title.  Flags are
 .B N
@@ -252,10 +297,15 @@ is false; no-op in unread-only view).
 Toggle starred.
 .TP
 .BR n ", " p
-Next / previous unread entry.
+Next / previous unread entry (loads more pages when needed).
 .TP
 .BR N ", " P
-Next / previous feed with unread entries.
+Next / previous feed with unread entries, using the feed-list sort
+order
+.RB ( [ "reading" ]
+.I feed_sort_order
+/
+.IR feed_sort_direction ).
 .TP
 .B TAB
 Toggle the view between unread only and all entries.
@@ -268,23 +318,36 @@ Cycle sort order:
 .BR published_at ,
 .BR updated_at ,
 .BR title ,
-.BR unread .
+.BR unread ,
+resetting direction to that order's default
+.RB ( title
+ascending, the others descending).
 .TP
 .B S
-Reverse sort direction.
+Reverse sort direction only.
 .TP
 .B /
-Search within the current view (server-side, with local cache
-fallback).
+Search within the current view (preserves unread/starred filters;
+server-side, with local cache fallback).
 .TP
 .B R
-Refresh this feed and reload the list.
+Refresh the current feed or category (or all feeds from an all-feeds
+view) and reload; in search results, reload the results without
+refreshing feeds.
+.TP
+.BR L " or " F5
+Reload the entry list from the server without refreshing feeds.
 .TP
 .B c
-Catch up all entries in the current view.
+Catch up all entries in the current view.  On the command line,
+.B :catchup feed
+and
+.B :catchup category
+catch up the whole feed or category regardless of active filters.
 .TP
 .B r
-Fetch full content for the cursor entry using the server-side scraper.
+Fetch full content for the cursor entry from the original site using
+the server-side scraper.
 .TP
 .B v
 Open the selected entry's URL in the external browser (detached).
@@ -298,12 +361,32 @@ maps to the Miniflux server order parameter
 .BR changed_at ;
 .BR :sort
 also accepts
-.B changed_at
-as an alias.  The
+.BR published ,
+.BR updated ,
+.B changed_at ,
+.BR changed ,
+.BR name ,
+and
+.B feed
+as aliases.  On both lists
+.B o
+selects the new order's natural default direction,
+.B S
+reverses only the direction, and
+.B :sort ORDER
+without a direction uses that natural default.  The
 .B unread
 order is local-only: pages are fetched by
 .B published_at
 and sorted unread-first locally.
+.PP
+.B /
+and
+.BI :search " [TEXT]"
+are equivalent: both search within the active view, preserving
+unread-only and starred-only filters, and both prompt when the query is
+omitted.  From the article pager either command filters the parent
+entry list and returns there.
 .SS Article view (pager)
 The article body is rendered as plain text.  Links appear as numbered
 .BR [n]
@@ -327,7 +410,7 @@ is true.
 .BR PgUp ", " C\-b
 Page up.
 .TP
-.BR j ", " k
+.BR j ", " k ", up/down arrows
 Scroll one line up/down.
 .TP
 .BR g ", " G ", " HOME ", " END
@@ -337,11 +420,12 @@ Top / bottom of article.
 Next / previous entry in the parent list.
 .TP
 .BR ] ", " [
-Next / previous unread entry (marks the current entry read).
+Next / previous unread entry (marks the current entry read; requests
+the next page when needed).
 .TP
 .BR N ", " P
-Next / previous feed with unread entries (replaces the pager and entry
-list).
+Next / previous feed with unread entries in feed-list sort order
+(replaces the pager and entry list).
 .TP
 .B m
 Toggle read/unread.
@@ -350,7 +434,9 @@ Toggle read/unread.
 Toggle starred.
 .TP
 .B /
-Search the parent entry list and return to the filtered list.
+Search the parent entry list within its active view (preserving
+unread/starred filters) and return to the filtered list; same as
+.BR :search .
 .TP
 .BR 1 "\-" 9
 Select link n; the status line shows its URL and the pager jumps to its
@@ -368,6 +454,14 @@ Re-fetch full content from the original site in the background and
 re-render it.  The fetched content is cached without changing the
 server's entry content.
 .TP
+.B R
+Refresh the current feed/category (or all feeds) and reload, like
+.B R
+on the entry list.
+.TP
+.B c
+Catch up all entries in the parent entry list's current view.
+.TP
 .BR q ", " BACKSPACE
 Back to the entry list.
 .SS Help screen
@@ -377,6 +471,13 @@ keys), generated from the live keymap including
 .RB [ "keybindings" ]
 overrides and
 .RB [ "macros" ].
+Rows are grouped by section and show keys, the
+.I screen.action
+identifier used in
+.BR [keybindings] ,
+and a description; the help screen's own bindings and
+.B help.*
+overrides appear in the Help section.
 Scroll with
 .BR j / k ,
 arrows,
@@ -398,7 +499,8 @@ for catch-up and bulk mark-unread) and update the cache optimistically
 so the UI never waits for a round trip.  Failures are reported on the
 status line and the row reverts.  Bulk mark-unread
 .RB ( U )
-is the reverse of catch-up and confirms unless
+is the reverse of catch-up on both the entry list and the feed list
+(selected feed or category) and confirms unless
 .B confirm_catchup
 is false.
 .PP
@@ -423,40 +525,74 @@ Open the help screen.
 .TP
 .BI :refresh " [all|feed|category|NAME|ID]"
 Refresh all feeds, the current view, or the named feed or category.
-On the feed list no argument refreshes all feeds.
+On the feed list no argument refreshes all feeds; on the entry list no
+argument refreshes the current feed/category or reloads search results
+without refreshing feeds.  The
+.B feed
+and
+.B category
+keywords require a matching view or selected row.
 .TP
 .BI :catchup " [all|feed|category|NAME|ID]"
-Mark the current view, a feed, a category, or all entries as read.
+Mark the current view or selected row read, or a whole feed, category,
+or all entries as read.  The keyword and named forms operate on the
+whole target regardless of active filters; on the feed list
+.B category
+requires a real category row (not the synthetic
+.BR Uncategorized
+row).
 .TP
 .BI :search " [TEXT]"
-Server-side full-text search; prompts for text when omitted.
+Server-side full-text search within the active view, preserving
+unread/starred filters; prompts for text when omitted.  On the article
+pager it filters and returns to the parent entry list.
 .TP
 .BI :sort " ORDER [DIR]"
 Set sort order and direction.  On the feed list orders are
-.BR title ,
+.BR title
+(aliases
+.BR name ,
+.BR feed ),
 .BR unread ,
 and
-.BR checked_at ;
+.B checked_at
+(aliases
+.BR checked ,
+.BR age ,
+.BR updated_at ,
+.BR updated );
 on the entry list they are
-.BR published_at ,
-.BR updated_at
+.BR published_at
 (alias
-.BR changed_at ),
-.BR title ,
+.BR published ),
+.BR updated_at
+(aliases
+.BR updated ,
+.BR changed_at ,
+.BR changed ),
+.BR title
+(aliases
+.BR name ,
+.BR feed ),
 and
 .BR unread .
 Directions are
 .B asc
 or
 .BR desc ;
-for example
+when omitted, the order's natural default is used, and
+.B o
+on either list also resets direction to that default.
+For example
 .BR ":sort updated_at desc" .
 .TP
 .B :save\-entry
 Save the current entry to the server-side integration.
 .TP
 .BI :browser " CMD"
-Show or change the browser command for this session.
+Show or change the browser command for this session.  Shell quoting in
+.I CMD
+is preserved; with no argument the current command is shown.
 .TP
 .BI :source " FILE"
 Evaluate a Python file in a namespace containing
@@ -540,7 +676,7 @@ text_width = 0
 html_renderer =
 
 [keybindings]
-entrylist.open = o, RET
+entrylist.open = l, RET
 feedlist.refresh = R
 
 [macros]
@@ -579,10 +715,51 @@ The first key is the primary binding.  Screens are
 .BR global ,
 .BR feedlist ,
 .BR entrylist ,
-.B article
+.B article ,
+.BR help ,
 and
-.BR help .
-Action names are the identifiers shown in the help screen.
+.BR error .
+Action identifiers are the
+.I screen.action
+strings shown in the help screen's action column, including the help
+screen's own
+.B help.*
+bindings.  Unknown screens, actions or key names are rejected at
+startup, as are duplicate keys within an action, duplicate keys across
+actions on the same screen, and screen keys that conflict with a global
+key.  Binding
+.B entrylist.open
+to
+.B o
+is invalid because
+.B o
+is already bound to
+.BR entrylist.cycle_order ;
+use
+.B entrylist.open = l, RET
+instead.
+.PP
+The
+.B error
+screen controls the initial-connection error overlay (default
+.B y
+continue from cache,
+.B n
+or
+.B Q
+quit; its default
+.B Q
+intentionally mirrors the global quit).  It is modal: global keys and
+macros do not act while it is open, only its own bindings do.
+.PP
+Parameterized actions
+.B article.select_link
+and
+.B feedlist.jump_category
+use the pressed digit directly when it is a digit.  When rebound to
+non-digit keys, the key's 1-based position in the binding list selects
+the link or category number (first key selects 1, second selects 2,
+and so on).
 .PP
 Key names are normalised: multi-character names are case-insensitive
 and canonical names are uppercase
@@ -740,7 +917,7 @@ to force a refresh, or
 .B L
 (or
 .BR F5 )
-to reload the feed list.
+to reload the feed or entry list.
 .TP
 .B external renderer missing output
 Check

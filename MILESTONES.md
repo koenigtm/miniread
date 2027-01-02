@@ -456,14 +456,14 @@ validated with `groff -man -Tutf8 -ww` and `man -l`.
 - [ ] Local filtering rules (client-side kill/keep like slrn scores)
 - [ ] Integration tests in CI with a disposable Miniflux container
 
-## Usage and keybinding consistency review (done 2026-12-31)
+## Usage and keybinding consistency review (reviewed 2026-12-31; resolved 2027-01-02)
 
 Re-audit of the default keymaps, action handlers, command dispatch and
 the README/MANUAL/man-page/example configuration confirmed that the
 previous pass's unified bindings are in place in code, tests and docs.
 The remaining possible improvement topics are:
 
-- [ ] **Keybinding conflict detection and a valid example.** No
+- [x] **Keybinding conflict detection and a valid example.** No
       duplicate-key validation exists: global keys silently shadow screen
       overrides, and later actions overwrite earlier ones in `_keymap()`.
       The documented example `entrylist.open = o, RET` (README, MANUAL,
@@ -471,7 +471,7 @@ The remaining possible improvement topics are:
       `entrylist.cycle_order = o`, so `o` still cycles the sort instead of
       opening an entry.  Reject or warn on duplicate/conflicting bindings
       and replace the example with a non-conflicting key.
-- [ ] **Discoverable action names and help self-bindings.** MANUAL and
+- [x] **Discoverable action names and help self-bindings.** MANUAL and
       miniread.1 say action names are "identifiers shown in the help
       screen", but the help overlay renders only keys and descriptions;
       no screen lists the `screen.action` identifiers needed for
@@ -480,7 +480,7 @@ The remaining possible improvement topics are:
       `help.*` overrides are active but invisible.  Show action
       identifiers (or document the full table) and include the help
       bindings/overrides.
-- [ ] **Search should honor the current view.** Entry-list `/` switches to
+- [x] **Search should honor the current view.** Entry-list `/` switches to
       `view = "search"`, which drops the unread-only and starred-only
       filters; documentation says `/` searches "within the current view".
       Preserve the active filters (or document that search resets them).
@@ -488,14 +488,14 @@ The remaining possible improvement topics are:
       filters the parent list and returns to it, while `:search` delegates
       to the entry list and leaves the article on top (including the
       empty-argument prompt).
-- [ ] **Consistent next/prev-feed order and pagination.** Entry-list and
+- [x] **Consistent next/prev-feed order and pagination.** Entry-list and
       article `N`/`P` build their own feed ordering (category title then
       feed title) and ignore `[reading] feed_sort_order`/
       `feed_sort_direction` and the feed-list ordering; reuse the feed-list
       ordering.  Article `]`/`[` scan only the loaded page and never
       request the next page, unlike `n`/`p` and entry-list unread
       navigation.
-- [ ] **Consistent catch-up scope for `:catchup feed|category`.** On the
+- [x] **Consistent catch-up scope for `:catchup feed|category`.** On the
       entry list, `:catchup feed`/`:catchup category` catch up only the
       current view (including search/starred filters), while
       `:catchup NAME` or the same keyword on the feed list marks the whole
@@ -503,21 +503,21 @@ The remaining possible improvement topics are:
       accepts a feed row and catches up its parent category, whereas
       `:refresh category` requires a category row.  Make keyword and named
       forms agree and validate the selected row kind.
-- [ ] **Entry-list refresh/reload asymmetry.** `R` is described as
+- [x] **Entry-list refresh/reload asymmetry.** `R` is described as
       "Refresh this feed and reload the list" but refreshes a category or
       all feeds as appropriate, and `R` on a search-result list falls
       through `_refresh_target()` to `refresh_all_feeds()`.  There is also
       no reload-only binding like the feed list's `L`/`F5`.  Decide on a
       reload action and avoid an unrelated full refresh from a search
       view.
-- [ ] **Sort semantics and aliases.** Feed-list `o` resets direction to
+- [x] **Sort semantics and aliases.** Feed-list `o` resets direction to
       the per-order default (`title` asc, `unread`/`checked_at` desc)
       while entry-list `o` preserves the current direction.  Feed-list
       `:sort` accepts undocumented aliases (`updated_at`, `checked`,
       `age`, `name`, `feed`), with `updated_at` meaning `checked_at`
       there but `changed_at` on the entry list.  Document/unify these
       rules.
-- [ ] **Configurability edge cases.** Parameterized actions
+- [x] **Configurability edge cases.** Parameterized actions
       (`article.select_link`, `feedlist.jump_category`) read the digit
       from the pressed key, so rebinding them to non-digit keys makes
       them unusable/ignored.  `:browser` loses shell quoting because
@@ -525,21 +525,34 @@ The remaining possible improvement topics are:
       connection-error overlay is not in `_screen_binding_sets()`, cannot
       have its `y`/`n` rebound, and lets global `q`/`BACKSPACE`/`?`/`:`
       act on it.
-- [ ] **Missing/asymmetric actions.** The entry list has bulk mark-unread
+- [x] **Missing/asymmetric actions.** The entry list has bulk mark-unread
       (`U`) but the feed list has no reverse of catch-up for a selected
       feed/category.  Article `:refresh`/`:catchup` work only through the
       command prompt (delegating to the parent list); article has no `R`
       refresh or `c` catch-up binding, although `R` and `c` are free.
-- [ ] **Synthetic "Uncategorized" row guards.** Open, refresh and delete
+- [x] **Synthetic "Uncategorized" row guards.** Open, refresh and delete
       reject the synthetic category (`id is None`), but catch-up and
       rename on that row do not; they pass category ID 0 to the server.
-- [ ] **Minor wording/doc discrepancies.** Entry-list help says "Fetch
+- [x] **Minor wording/doc discrepancies.** Entry-list help says "Fetch
       full content from the server" while article/docs say "from the
       original site"; feed-list `SPACE` help omits that on a feed row it
       toggles the parent category and moves the cursor there; README says
       feed-list `TAB` "hides read rows" (it hides categories/feeds with no
       unread entries) and omits the session-read `d` flag; article `j`/`k`
       docs omit the arrow aliases.
+
+All eleven topics were fixed on 2027-01-02: effective keymaps are validated
+for duplicates and global/screen conflicts; help shows action identifiers
+and its own bindings; search preserves active filters and article `:search`
+matches `/`; feed navigation shares feed-list ordering; catch-up and refresh
+scopes and row/placeholder guards are consistent; the entry list and article
+have explicit reload/refresh/catch-up actions; sorting uses shared
+`ui/ordering.py` rules and documented aliases; parameterized actions,
+`:browser` quoting and the modal configurable error screen are handled; the
+feed list has bulk mark-unread; and wording/docs match the implementation.
+README, MANUAL, `miniread.1` and the example config were updated; the full
+test suite passes (405 passed, 4 skipped; live integration skipped without
+credentials).
 
 ---
 
@@ -674,9 +687,12 @@ parallel once M0 lands.
   - Default bindings live on `Screen.default_bindings` as
     `Binding(action, keys, description, label=None)`.  `[keybindings]`
     `screen.action = keys` entries are normalised/validated by `App` at
-    startup (unknown screens/actions/keys raise `ConfigError`, exit 2).
+    startup (unknown screens/actions/keys, duplicate keys and
+    screen/global key conflicts raise `ConfigError`, exit 2; screens are
+    `global`, `feedlist`, `entrylist`, `article`, `help`, `error`).
     `App.effective_bindings`/`binding_sections` drive dispatch and help,
-    so config overrides and macros appear live.
+    showing keys, action identifiers and descriptions plus Help-screen's
+    own bindings and macros, so overrides appear live.
   - `LineEditor`/`InputPrompt` supports UTF-8 insertion, LEFT/RIGHT/HOME/
     END, BACKSPACE/DELETE, `C-u`, UP/DOWN history, TAB command-name
     completion, ENTER submit and ESC cancel.  Commands are `shlex`-split:
@@ -704,27 +720,35 @@ parallel once M0 lands.
   - Browser launching (`build_browser_command`/`spawn_browser`) POSIX-
     single-quotes `%u` (or appends the quoted URL), launches `/bin/sh -c`
     detached with stdin/out/err on `DEVNULL` and returns immediately.
+    `:browser` validates with `shlex.split` but stores the raw command
+    remainder so shell quoting and spacing are preserved.
 
 - **Screen behaviour and rendering summary:**
   - Feed list loads cached data synchronously (`(cached)` header), then
     loads categories/feeds/feed counters in background; categories are
     sorted by title, and feeds within each category by
     `feed_sort_order`/`feed_sort_direction` (`title`/`asc` by default;
-    `o` cycles `title`/`unread`/`checked_at`, `S` reverses).  Rows show
-    unread counts, age (`now`/`Xm`/`Xh`/`Xd`) or
+    `o` cycles `title`/`unread`/`checked_at` and resets to that order's
+    default direction, `S` reverses only direction).  Rows show unread
+    counts, age (`now`/`Xm`/`Xh`/`Xd`) or
     `[feed error]`/`(fetch error ×N)`.  Bindings cover navigation
     (`g`/`G`/`HOME`/`END`, `n`/`p` unread feeds), refresh (`R`, `r` for
-    feed or category), catch-up, category jumps, management and OPML
-    import/export (`L`/`F5` reloads); catch-up uses server mark APIs
-    plus optimistic cache updates.  Initial connection failure opens
-    `ErrorChoiceScreen` (`y` cache fallback, `n`/`Q` quit); later
-    failures are status errors.
+    feed or category), catch-up, bulk mark-unread (`U`), category jumps,
+    management and OPML import/export (`L`/`F5` reloads); catch-up and
+    bulk mark-unread use server APIs plus optimistic cache updates, and
+    the synthetic Uncategorized placeholder is refused for category
+    mutations.  Initial connection failure opens the modal configurable
+    `ErrorChoiceScreen` (`y` cache fallback, `n`/`Q` quit); global keys
+    and macros do not act on it, and later failures are status errors.
   - Entry list implements flags `N`/`*`/`-`/`d` (read in this session),
-    views (`TAB` unread/all, `s` starred, search), sort order/direction,
-    pagination/load-more, per-entry marks, catch-up, bulk mark-unread
-    `U`, content fetch (`r`), browser, save, offline cache fallback and
-    pending-write flushing.  Long/search views fall back to local cache
-    LIKE/limit/offset when offline.
+    views (`TAB` unread/all, `s` starred, search preserving active
+    filters), sort order/direction using shared ordering rules,
+    pagination/load-more (including unread navigation), per-entry marks,
+    catch-up, bulk mark-unread `U`, content fetch (`r`), refresh (`R`;
+    search view reloads results only), reload-only `L`/`F5`, browser,
+    save, offline cache fallback and pending-write flushing.  Feed
+    navigation (`N`/`P`) uses the feed-list ordering.  Long/search views
+    fall back to local cache LIKE/limit/offset when offline.
   - Article view renders cached HTML with the stdlib renderer:
     paragraphs/`br`, nested lists/blockquotes, linearised tables,
     preserved `<pre>`, links as `[n]` markers plus numbered footer,
@@ -733,12 +757,15 @@ parallel once M0 lands.
     `[rendering] html_renderer` receives HTML on stdin via `/bin/sh -c`;
     non-zero exit/timeout/error falls back to the built-in renderer with
     a warning.  Pager supports wrapping/reflow, line/page scroll, `n`/`p`
-    entry navigation, `]`/`[` direct unread navigation, `N`/`P` feed
-    switching, `/` search, `*` star alias, marks/star sync, link
-    selection/jump, browser, background `r` refetch through
-    `fetch_content` and scrape caching without overwriting the server
-    entry content.  `SPACE` at article end advances to the next unread
-    entry per `open_read_on_next_unread`.
+    entry navigation, `]`/`[` direct unread navigation (requesting more
+    pages when needed), `N`/`P` feed switching in feed-list order, `/` and
+    `:search` search (both return to the filtered parent list), `R`
+    refresh and `c` catch-up delegated to the parent list, `*` star alias,
+    marks/star sync, link selection/jump (including non-digit rebinding),
+    browser, background `r` refetch through `fetch_content` and scrape
+    caching without overwriting the server entry content.  `SPACE` at
+    article end advances to the next unread entry per
+    `open_read_on_next_unread`.
   - Feed management: `Client.discover(url)` posts `POST /v1/discover`;
     `ChoiceState`/`app_choose` is a modal picker; add feed resolves
     categories against a fresh category list, may create a category, and

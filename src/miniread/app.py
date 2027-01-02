@@ -134,6 +134,7 @@ class Screen:
     name = "screen"
     title = "Screen"
     default_bindings: tuple[Binding, ...] = ()
+    modal = False
 
     def __init__(self, app: App) -> None:
         self.app = app
@@ -207,7 +208,14 @@ def _wrap_text(text: str, width: int) -> list[str]:
     return lines or [""]
 
 
-def build_box_lines(title: str, message: str, width: int) -> list[ListRow]:
+def build_box_lines(
+    title: str,
+    message: str,
+    width: int,
+    *,
+    continue_key: str = "y",
+    discard_key: str = "n",
+) -> list[ListRow]:
     """Build a simple boxed error dialog as list rows."""
     box_width = max(10, min(int(width), 76))
     inner = max(1, box_width - 4)
@@ -218,7 +226,10 @@ def build_box_lines(title: str, message: str, width: int) -> list[ListRow]:
     for part in _wrap_text(message, inner):
         lines.append(ListRow("│ " + fit_text(part, inner) + " │"))
     lines.append(ListRow("│ " + " " * inner + " │"))
-    lines.append(ListRow("│ " + fit_text("[y] Work from cache   [n] Quit", inner) + " │"))
+    choices = (
+        f"[{continue_key}] Work from cache   [{discard_key}] Quit"
+    )
+    lines.append(ListRow("│ " + fit_text(choices, inner) + " │"))
     lines.append(ListRow("└" + "─" * top_inner + "┘"))
     return lines
 
@@ -228,9 +239,10 @@ class ErrorChoiceScreen(Screen):
 
     name = "error"
     title = "Connection error"
+    modal = True
     default_bindings = (
         Binding("continue_cache", ("y",), "Work from the local cache"),
-        Binding("discard_quit", ("n",), "Quit miniread"),
+        Binding("discard_quit", ("n", "Q"), "Quit miniread"),
     )
 
     def __init__(
@@ -248,15 +260,35 @@ class ErrorChoiceScreen(Screen):
         self._list = ScrollableList([])
         self._last_width = -1
 
+    def _display_keys(self) -> tuple[str, str]:
+        bindings = {
+            binding.action: binding.keys
+            for binding in self.app._effective_for(
+                self.name, self.default_bindings
+            )
+        }
+        cont = bindings.get("continue_cache") or ("y",)
+        discard = bindings.get("discard_quit") or ("n",)
+        return cont[0], discard[0]
+
     def status_text(self) -> str:
-        return "y work from cache — n quit"
+        continue_key, discard_key = self._display_keys()
+        return f"{continue_key} work from cache — {discard_key} quit"
 
     def render(self, frame: Any) -> None:
         frame.draw_header(self.title)
         width = int(getattr(frame, "cols", 80) or 80)
-        if width != self._last_width:
-            self._list.set_items(build_box_lines(self.title, self.message, width))
-            self._last_width = width
+        # Refresh on every render so live keymap changes are reflected.
+        self._list.set_items(
+            build_box_lines(
+                self.title,
+                self.message,
+                width,
+                continue_key=self._display_keys()[0],
+                discard_key=self._display_keys()[1],
+            )
+        )
+        self._last_width = width
         frame.render_list(self._list)
 
     def handle_action(self, action: str, key: Key) -> bool:
@@ -316,6 +348,7 @@ class App:
         self.frame: Any = None
         self._dirty = True
         self._config_keybindings = self._parse_keybindings(config.keybindings)
+        self._validate_keybindings()
         self._macros = self._parse_macros(config.macros)
         self._macro_buffer: list[Key] = []
         self._macro_aborted = False
@@ -333,6 +366,7 @@ class App:
             "entrylist": EntryListScreen.default_bindings,
             "article": ArticleScreen.default_bindings,
             "help": HelpScreen.default_bindings,
+            "error": ErrorChoiceScreen.default_bindings,
         }
 
     def _parse_keybindings(
@@ -356,6 +390,60 @@ class App:
                 raise ConfigError(f"[keybindings] {option}: {exc}") from None
             parsed.setdefault(screen, {})[action] = keys
         return parsed
+
+    def _validate_keybindings(self) -> None:
+        """Validate effective keymaps after applying config overrides."""
+        known = self._screen_binding_sets()
+        effective: dict[str, list[Binding]] = {
+            name: self._effective_for(name, bindings)
+            for name, bindings in known.items()
+        }
+
+        def unique_keys(screen_name: str, bindings: list[Binding]) -> dict[str, str]:
+            key_actions: dict[str, str] = {}
+            for binding in bindings:
+                seen_in_action: set[str] = set()
+                for key in binding.keys:
+                    if key in seen_in_action:
+                        raise ConfigError(
+                            f"[keybindings] {screen_name}.{binding.action}: "
+                            f"duplicate key {key!r} in action "
+                            f"{binding.action!r}"
+                        )
+                    seen_in_action.add(key)
+                    previous = key_actions.get(key)
+                    if previous is not None and previous != binding.action:
+                        raise ConfigError(
+                            f"[keybindings] {screen_name}: duplicate key "
+                            f"{key!r} for actions {previous!r} and "
+                            f"{binding.action!r}"
+                        )
+                    key_actions[key] = binding.action
+            return key_actions
+
+        global_keys = unique_keys("global", effective["global"])
+        for screen_name, bindings in effective.items():
+            if screen_name == "global":
+                continue
+            screen_keys = unique_keys(screen_name, bindings)
+            for key, action in screen_keys.items():
+                global_action = global_keys.get(key)
+                if global_action is None:
+                    continue
+                # The error overlay's default Q binding intentionally mirrors
+                # the global quit action; the modal dispatcher never lets the
+                # global binding shadow it.
+                if (
+                    screen_name == "error"
+                    and key == "Q"
+                    and action == "discard_quit"
+                    and global_action == "quit"
+                ):
+                    continue
+                raise ConfigError(
+                    f"[keybindings] {screen_name}.{action}: key {key!r} "
+                    f"conflicts with global action {global_action!r}"
+                )
 
     def _parse_macros(
         self, raw: Mapping[str, Sequence[str]]
@@ -417,14 +505,20 @@ class App:
         return result
 
     def binding_sections(
-        self, screen: Screen | None
-    ) -> list[tuple[str, list[tuple[str, str]]]]:
-        sections: list[tuple[str, list[tuple[str, str]]]] = []
+        self,
+        screen: Screen | None,
+        *,
+        extra_screens: Sequence[Screen] = (),
+    ) -> list[tuple[str, list[tuple[str, str, str]]]]:
+        sections: list[tuple[str, list[tuple[str, str, str]]]] = []
         globals_ = self._effective_for("global", GLOBAL_BINDINGS)
         sections.append(
             (
                 "Global keys",
-                [(b.keys_text(), b.description) for b in globals_],
+                [
+                    (b.keys_text(), b.action, b.description)
+                    for b in globals_
+                ],
             )
         )
         if screen is not None:
@@ -432,7 +526,21 @@ class App:
             sections.append(
                 (
                     screen.title or screen.name,
-                    [(b.keys_text(), b.description) for b in bindings],
+                    [
+                        (b.keys_text(), b.action, b.description)
+                        for b in bindings
+                    ],
+                )
+            )
+        for extra in extra_screens:
+            bindings = self._effective_for(extra.name, extra.default_bindings)
+            sections.append(
+                (
+                    extra.title or extra.name,
+                    [
+                        (b.keys_text(), b.action, b.description)
+                        for b in bindings
+                    ],
                 )
             )
         if self._macros:
@@ -442,6 +550,7 @@ class App:
                     [
                         (
                             "".join(trigger),
+                            "macro",
                             f"Expands to {', '.join(expansion)}",
                         )
                         for trigger, expansion in self._macros.items()
@@ -974,7 +1083,12 @@ class App:
             elif name == "source":
                 self._command_source(parts[1:])
             elif name == "browser":
-                command = args.strip()
+                # Preserve the original shell quoting/spacing in the
+                # browser template instead of rejoining shlex tokens.
+                remainder = raw.lstrip()
+                while remainder and not remainder[0].isspace():
+                    remainder = remainder[1:]
+                command = remainder.strip()
                 if command:
                     self.browser_command = command
                     self.set_status(f"Browser command: {command}")
@@ -1052,11 +1166,30 @@ class App:
             self._macro_buffer.clear()
             self._handle_choose_key(key)
             return True
+        screen = self.current
+        if screen is not None and getattr(screen, "modal", False):
+            self._macro_buffer.clear()
+            return self._dispatch_screen_key(key)
         if allow_macros and self._macros:
             return self._handle_macro_key(key, depth)
         return self._dispatch_key(key)
 
+    def _dispatch_screen_key(self, key: Key) -> bool:
+        screen = self.current
+        if screen is None:
+            return False
+        keymap = self._keymap(screen.name, screen.default_bindings)
+        action = keymap.get(key.name)
+        if action is None:
+            return False
+        screen.handle_action(action, key)
+        self._dirty = True
+        return True
+
     def _dispatch_key(self, key: Key) -> bool:
+        screen = self.current
+        if screen is not None and getattr(screen, "modal", False):
+            return self._dispatch_screen_key(key)
         global_map = self._keymap("global", GLOBAL_BINDINGS)
         action = global_map.get(key.name)
         if action is not None:
@@ -1071,16 +1204,7 @@ class App:
                     self.open_command_prompt()
             self._dirty = True
             return True
-        screen = self.current
-        if screen is None:
-            return False
-        keymap = self._keymap(screen.name, screen.default_bindings)
-        action = keymap.get(key.name)
-        if action is None:
-            return False
-        screen.handle_action(action, key)
-        self._dirty = True
-        return True
+        return self._dispatch_screen_key(key)
 
     def _handle_macro_key(self, key: Key, depth: int) -> bool:
         if self._macro_buffer and key.name == "ESC":

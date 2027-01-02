@@ -482,7 +482,7 @@ def test_views_tab_starred_search_and_server_params() -> None:
         assert application.wait_for_background(2.0)
         assert client.calls[-1][1]["status"] == "unread"
 
-        # `/` opens a prompt; submitting switches to the search view.
+        # `/` opens a prompt; searching from unread preserves the filter.
         application.handle_key(Key("/", "/"))
         assert application.prompt is not None
         for char in "python":
@@ -491,20 +491,24 @@ def test_views_tab_starred_search_and_server_params() -> None:
         assert application.prompt is None
         assert screen.view == "search"
         assert screen.search == "python"
+        assert screen._search_base_view == "unread"
         assert application.wait_for_background(2.0)
         kwargs = client.calls[-1][1]
         assert kwargs["search"] == "python"
-        assert kwargs["status"] is None
+        assert kwargs["status"] == "unread"
         assert "— search: python —" in screen.header_text()
-        assert [e["id"] for e in screen.entries] == [1, 2, 3]
+        assert sorted(e["id"] for e in screen.entries) == [1, 3]
 
-        # `:search` command sets a new query in place.
+        # `:search` while already searching preserves the base view too.
         application.execute_command("search Starred")
         assert screen.view == "search"
         assert screen.search == "Starred"
+        assert screen._search_base_view == "unread"
         assert application.wait_for_background(2.0)
-        assert client.calls[-1][1]["search"] == "Starred"
-        assert sorted(e["id"] for e in screen.entries) == [3, 4]
+        kwargs = client.calls[-1][1]
+        assert kwargs["search"] == "Starred"
+        assert kwargs["status"] == "unread"
+        assert [e["id"] for e in screen.entries] == [3]
 
         # Empty search cancels without changing the view.
         application.execute_command("search")
@@ -513,6 +517,73 @@ def test_views_tab_starred_search_and_server_params() -> None:
         assert application.prompt is None
         assert screen.search == "Starred"
         assert "cancelled" in application.status_line()[0]
+
+        # TAB clears the search and switches back to the unread view.
+        application.handle_key(Key("TAB", "\t"))
+        assert screen.view == "unread"
+        assert screen.search == ""
+        assert application.wait_for_background(2.0)
+        assert client.calls[-1][1]["status"] == "unread"
+        assert client.calls[-1][1]["search"] is None
+    finally:
+        cache.close()
+
+
+def test_search_preserves_starred_and_all_view_filters() -> None:
+    entries = [
+        make_entry(1, status="unread", title="Python one"),
+        make_entry(2, status="unread", starred=True, title="Python star"),
+        make_entry(3, status="read", starred=True, title="Python read star"),
+        make_entry(4, status="read", title="Python read"),
+    ]
+    client = FakeClient(entries)
+    application, cache = make_app(client)
+    try:
+        screen = push_entrylist(
+            application, EntrySource.feed_source({"id": 11, "title": "Alpha"})
+        )
+        assert application.wait_for_background(2.0)
+
+        # Search from unread keeps status=unread.
+        application.execute_command("search Python")
+        assert application.wait_for_background(2.0)
+        kwargs = client.calls[-1][1]
+        assert kwargs["search"] == "Python"
+        assert kwargs["status"] == "unread"
+        assert kwargs["starred"] is None
+        assert sorted(e["id"] for e in screen.entries) == [1, 2]
+
+        # Switch to starred (clears search), then search keeps starred.
+        application.handle_key(Key("s", "s"))
+        assert screen.view == "starred"
+        assert screen.search == ""
+        assert application.wait_for_background(2.0)
+        application.execute_command("search Python")
+        assert screen.view == "search"
+        assert screen._search_base_view == "starred"
+        assert application.wait_for_background(2.0)
+        kwargs = client.calls[-1][1]
+        assert kwargs["search"] == "Python"
+        assert kwargs["status"] is None
+        assert kwargs["starred"] is True
+        assert sorted(e["id"] for e in screen.entries) == [2, 3]
+
+        # TAB clears search (search -> unread), second TAB -> all; search
+        # from all keeps no status/starred filter.
+        application.handle_key(Key("TAB", "\t"))
+        assert screen.view == "unread"
+        assert screen.search == ""
+        application.handle_key(Key("TAB", "\t"))
+        assert screen.view == "all"
+        assert application.wait_for_background(2.0)
+        application.execute_command("search Python")
+        assert screen._search_base_view == "all"
+        assert application.wait_for_background(2.0)
+        kwargs = client.calls[-1][1]
+        assert kwargs["search"] == "Python"
+        assert kwargs["status"] is None
+        assert kwargs["starred"] is None
+        assert sorted(e["id"] for e in screen.entries) == [1, 2, 3, 4]
     finally:
         cache.close()
 
@@ -577,36 +648,52 @@ def test_sort_cycle_direction_and_local_unread_order() -> None:
         assert application.wait_for_background(2.0)
         assert [e["id"] for e in screen.entries] == [1, 2, 3, 4]
         assert screen.order == "published_at"
+        assert screen.direction == "desc"
 
         # o: published_at -> updated_at (server column changed_at).
         application.handle_key(Key("o", "o"))
         assert screen.order == "updated_at"
+        assert screen.direction == "desc"
         assert application.wait_for_background(2.0)
         assert client.calls[-1][1]["order"] == "changed_at"
         assert application.sort_order == "updated_at"
+        assert application.sort_direction == "desc"
         assert "updated_at desc" in screen.header_text()
 
-        # o -> title.
+        # o -> title resets direction to title's natural default (asc).
         application.handle_key(Key("o", "o"))
         assert screen.order == "title"
+        assert screen.direction == "asc"
+        assert application.sort_direction == "asc"
         assert application.wait_for_background(2.0)
-        assert client.calls[-1][1]["order"] == "title"
-        assert [e["title"] for e in screen.entries] == ["Delta", "Charlie", "Bravo", "Alpha"]
+        kwargs = client.calls[-1][1]
+        assert kwargs["order"] == "title"
+        assert kwargs["direction"] == "asc"
+        assert [e["title"] for e in screen.entries] == [
+            "Alpha",
+            "Bravo",
+            "Charlie",
+            "Delta",
+        ]
 
-        # o -> local-only unread order (fetched by published_at, sorted locally).
+        # o -> local-only unread order (fetched by published_at, sorted
+        # locally, default direction desc).
         application.handle_key(Key("o", "o"))
         assert screen.order == "unread"
+        assert screen.direction == "desc"
         assert application.wait_for_background(2.0)
         kwargs = client.calls[-1][1]
         assert kwargs["order"] == "published_at"
+        assert kwargs["direction"] == "desc"
         statuses = [e["status"] for e in screen.entries]
         assert statuses == ["unread", "unread", "read", "read"]
         # Within each group the server's published_at desc order is preserved.
         assert [e["id"] for e in screen.entries] == [2, 3, 1, 4]
 
-        # o wraps back to published_at.
+        # o wraps back to published_at with its default desc direction.
         application.handle_key(Key("o", "o"))
         assert screen.order == "published_at"
+        assert screen.direction == "desc"
         assert application.wait_for_background(2.0)
 
         # S reverses direction and refetches.
@@ -617,16 +704,43 @@ def test_sort_cycle_direction_and_local_unread_order() -> None:
         assert "published_at asc" in screen.header_text()
         assert application.sort_direction == "asc"
 
-        # :sort command accepts aliases and validates.
+        # :sort command accepts aliases, uses order defaults when direction
+        # is omitted, and validates both fields.
         application.execute_command("sort updated_at desc")
         assert screen.order == "updated_at"
         assert screen.direction == "desc"
         assert application.wait_for_background(2.0)
         assert "updated_at desc" in screen.header_text()
+
+        for args, expected_order, expected_direction, server_order in (
+            ("title", "title", "asc", "title"),
+            ("name", "title", "asc", "title"),
+            ("feed", "title", "asc", "title"),
+            ("changed_at", "updated_at", "desc", "changed_at"),
+            ("changed", "updated_at", "desc", "changed_at"),
+            ("updated", "updated_at", "desc", "changed_at"),
+            ("published", "published_at", "desc", "published_at"),
+            ("unread", "unread", "desc", "published_at"),
+        ):
+            application.execute_command(f"sort {args}")
+            assert application.wait_for_background(2.0)
+            assert screen.order == expected_order
+            assert screen.direction == expected_direction
+            assert application.sort_order == expected_order
+            assert application.sort_direction == expected_direction
+            kwargs = client.calls[-1][1]
+            assert kwargs["order"] == server_order
+            assert kwargs["direction"] == expected_direction
+
         application.execute_command("sort bogus")
         assert application.status_error is True
+        assert "invalid order" in application.status_line()[0]
         application.execute_command("sort title sideways")
+        assert application.status_error is True
         assert "invalid direction" in application.status_line()[0]
+        application.execute_command("sort")
+        assert application.status_error is True
+        assert "expected ORDER" in application.status_line()[0]
     finally:
         cache.close()
 
@@ -1135,6 +1249,96 @@ def test_next_prev_feed_with_unread_replaces_screen() -> None:
         cache.close()
 
 
+def test_entrylist_move_unread_loads_more_pages_before_wrapping() -> None:
+    entries = [
+        make_entry(i, title=f"Item {i}", published_at=f"2026-12-{20 - i:02d}T12:00:00Z")
+        for i in range(1, 6)
+    ]
+    for entry in entries:
+        entry["status"] = "read"
+    entries[2]["status"] = "unread"  # id 3 on page 2
+    entries[3]["status"] = "unread"  # id 4 on page 2
+    config = Config(reading=ReadingConfig(entry_page_size=2))
+    client = FakeClient(entries)
+    application, cache = make_app(client, config)
+    try:
+        screen = push_entrylist(application, EntrySource.all_source())
+        assert application.wait_for_background(2.0)
+        assert [e["id"] for e in screen.entries] == [1, 2]
+        assert screen.has_more is True
+        assert screen.list.cursor == 0
+
+        # n finds no unread on the loaded page and requests the next page
+        # before wrapping around.
+        application.handle_key(Key("n", "n"))
+        assert application.wait_for_background(2.0)
+        assert [e["id"] for e in screen.entries] == [1, 2, 3, 4]
+        assert screen.list.cursor == 2
+        last_call = client.calls[-1][1]
+        assert last_call["offset"] == 2
+        assert last_call["limit"] == 2
+    finally:
+        cache.close()
+
+
+def test_next_feed_uses_feed_sort_order_and_direction() -> None:
+    feeds = [
+        make_feed(11, "Alpha", 1, "Cat A"),
+        make_feed(12, "Beta", 1, "Cat A"),
+        make_feed(13, "Gamma", 2, "Cat B"),
+        make_feed(14, "Delta", 2, "Cat B"),
+    ]
+    entries: list[dict[str, Any]] = []
+    for feed_id, count in ((11, 1), (12, 3), (13, 2), (14, 4)):
+        feed = next(f for f in feeds if f["id"] == feed_id)
+        for offset in range(count):
+            entries.append(
+                make_entry(
+                    feed_id * 10 + offset,
+                    feed_id=feed_id,
+                    feed_title=feed["title"],
+                    category_id=feed["category"]["id"],
+                    category_title=feed["category"]["title"],
+                )
+            )
+    config = Config(
+        reading=ReadingConfig(
+            feed_sort_order="unread", feed_sort_direction="desc"
+        )
+    )
+    client = FakeClient(entries)
+    application, cache = make_app(client, config)
+    try:
+        cache.store_categories(
+            [{"id": 1, "title": "Cat A"}, {"id": 2, "title": "Cat B"}]
+        )
+        cache.store_feeds(feeds)
+        cache.store_entries(entries)
+        screen = push_entrylist(
+            application,
+            EntrySource.feed_source(feeds[0], feeds[0]["category"]),
+        )
+        assert application.wait_for_background(2.0)
+        assert screen.source.title == "Alpha"
+
+        # Categories sort by title asc, feeds within each category by unread
+        # count desc: Beta, Alpha (Cat A), Delta, Gamma (Cat B).  N from
+        # Alpha therefore lands on Delta, not Beta.
+        application.handle_key(Key("N", "N"))
+        assert application.wait_for_background(2.0)
+        assert application.current.source.title == "Delta"
+
+        application.handle_key(Key("N", "N"))
+        assert application.wait_for_background(2.0)
+        assert application.current.source.title == "Gamma"
+
+        application.handle_key(Key("P", "P"))
+        assert application.wait_for_background(2.0)
+        assert application.current.source.title == "Delta"
+    finally:
+        cache.close()
+
+
 # ---------------------------------------------------------------------------
 # Fetch content, save, browser, refresh, catch-up
 
@@ -1325,11 +1529,10 @@ def test_refresh_feed_and_reload() -> None:
     finally:
         cache.close()
 
-    # Category and all/search sources use the matching refresh endpoint.
+    # Category and all sources use the matching refresh endpoint.
     for source, expected in (
         (EntrySource.category_source({"id": 2, "title": "Tech"}), ("category", 2)),
         (EntrySource.all_source(), ("all", None)),
-        (EntrySource.search_source("x"), ("all", None)),
     ):
         client = FakeClient()
         application, cache = make_app(client)
@@ -1341,6 +1544,63 @@ def test_refresh_feed_and_reload() -> None:
             assert client.refreshed == [expected]
         finally:
             cache.close()
+
+    # Search refreshes only reload the matching search results; they must
+    # not trigger a full feed refresh.
+    client = FakeClient([make_entry(1, title="x first")])
+    application, cache = make_app(client)
+    try:
+        screen = push_entrylist(application, EntrySource.search_source("x"))
+        assert application.wait_for_background(2.0)
+        client.entries_data = [make_entry(2, title="x reloaded")]
+        client.total_override = 1
+        application.handle_key(Key("R", "R"))
+        assert application.wait_for_background(2.0)
+        assert client.refreshed == []
+        assert ("refresh_all_feeds", {}) not in client.calls
+        assert [e["id"] for e in screen.entries] == [2]
+        status = application.status_line()[0]
+        assert "Reloaded" in status
+        assert "Search: x" in status
+        assert "1 entries" in status
+    finally:
+        cache.close()
+
+
+def test_reload_action_fetches_entries_without_refreshing_feeds() -> None:
+    client = FakeClient([make_entry(1, title="First")])
+    application, cache = make_app(client)
+    try:
+        screen = push_entrylist(
+            application, EntrySource.feed_source({"id": 11, "title": "Alpha"})
+        )
+        assert application.wait_for_background(2.0)
+        client.entries_data = [make_entry(2, title="After L")]
+        client.total_override = 1
+        application.handle_key(Key("L", "L"))
+        assert application.wait_for_background(2.0)
+        assert client.refreshed == []
+        assert not [
+            name for name, _kwargs in client.calls if name.startswith("refresh")
+        ]
+        assert [e["id"] for e in screen.entries] == [2]
+    finally:
+        cache.close()
+
+    client = FakeClient([make_entry(1, title="First")])
+    application, cache = make_app(client)
+    try:
+        screen = push_entrylist(application, EntrySource.all_source())
+        assert application.wait_for_background(2.0)
+        client.entries_data = [make_entry(3, title="After F5")]
+        client.total_override = 1
+        application.handle_key(Key("F5"))
+        assert application.wait_for_background(2.0)
+        assert client.refreshed == []
+        assert ("refresh_all_feeds", {}) not in client.calls
+        assert [e["id"] for e in screen.entries] == [3]
+    finally:
+        cache.close()
 
 
 def test_catchup_view_batches_put_and_offline_queue() -> None:
@@ -1529,6 +1789,7 @@ def test_default_bindings_cover_manual_and_help_text() -> None:
     assert actions["reverse_sort"] == ("S",)
     assert actions["search"] == ("/",)
     assert actions["refresh"] == ("R",)
+    assert actions["reload"] == ("L", "F5")
     assert actions["catchup"] == ("c",)
     assert actions["fetch_content"] == ("r",)
     assert actions["browser"] == ("v",)
@@ -1545,22 +1806,35 @@ def test_default_bindings_cover_manual_and_help_text() -> None:
         assert keymap["r"] == "fetch_content"
         assert keymap["m"] == "toggle_read"
         assert keymap["U"] == "mark_unread_view"
-        for key in ("m", "r", "d", "C", "U", "b", "*", "n", "p", "N", "P", "g", "G", "TAB", "s", "o", "S", "/", "R", "c", "v", "w"):
+        for key in (
+            "m", "r", "d", "C", "U", "b", "*", "n", "p", "N", "P",
+            "g", "G", "TAB", "s", "o", "S", "/", "R", "L", "F5",
+            "c", "v", "w",
+        ):
             assert key in keymap
+        assert keymap["L"] == "reload"
+        assert keymap["F5"] == "reload"
         sections = application.binding_sections(
             EntryListScreen(application, EntrySource.all_source())
         )
-        text = "\n".join(
-            f"{keys} {description}"
-            for _title, entries in sections
-            for keys, description in entries
-        )
-        assert "Fetch full content from the server" in text
+        lines: list[str] = []
+        for _title, entries in sections:
+            for entry in entries:
+                if len(entry) >= 3:
+                    keys, _action, description = entry[0], entry[1], entry[2]
+                else:
+                    keys, description = entry[0], entry[1]
+                lines.append(f"{keys} {description}")
+        text = "\n".join(lines)
+        assert "Fetch full content from the original site" in text
+        assert "Fetch full content from the server" not in text
         assert "Open the selected entry in the browser" in text
         assert "Catch up all entries in this view" in text
         assert "Mark all entries above the cursor read" in text
         assert "Mark all entries in this view unread" in text
         assert "Search entries" in text
+        assert "Refresh the current feed or category (or all feeds) and reload" in text
+        assert "Reload entry list from server" in text
     finally:
         cache.close()
 
@@ -1682,6 +1956,7 @@ def test_entrylist_commands_accept_target_args_and_completion() -> None:
         application.handle_key(Key("y", "y"))
         assert application.wait_for_background(2.0)
         assert ("mark_feed_read", {"feed_id": 11}) in client.calls
+        assert client._entry_ref(2)["status"] == "unread"
 
         application.execute_command("catchup all")
         assert application.confirm_state is not None
@@ -1703,5 +1978,142 @@ def test_entrylist_commands_accept_target_args_and_completion() -> None:
         assert "search" in completer("s")
         assert "browser" in completer("b")
         application.handle_key(Key("ESC"))
+    finally:
+        cache.close()
+
+
+
+def test_catchup_keyword_and_named_targets_ignore_view_filters() -> None:
+    def build_entries() -> list[dict[str, Any]]:
+        return [
+            make_entry(
+                1,
+                feed_id=11,
+                feed_title="Alpha Feed",
+                category_id=1,
+                category_title="News",
+                title="Match one",
+            ),
+            make_entry(
+                2,
+                feed_id=11,
+                feed_title="Alpha Feed",
+                category_id=1,
+                category_title="News",
+                title="Other unread",
+            ),
+            make_entry(
+                3,
+                feed_id=11,
+                feed_title="Alpha Feed",
+                category_id=1,
+                category_title="News",
+                title="Match read",
+                status="read",
+            ),
+            make_entry(
+                4,
+                feed_id=12,
+                feed_title="Beta Feed",
+                category_id=1,
+                category_title="News",
+                title="Match beta",
+            ),
+            make_entry(
+                5,
+                feed_id=13,
+                feed_title="Gamma Feed",
+                category_id=2,
+                category_title="Other",
+                title="Match gamma",
+            ),
+        ]
+
+    def setup(source: EntrySource) -> tuple[App, Cache, FakeClient, EntryListScreen]:
+        client = FakeClient(build_entries())
+        application, cache = make_app(client)
+        cache.store_categories(
+            [{"id": 1, "title": "News"}, {"id": 2, "title": "Other"}]
+        )
+        cache.store_feeds(
+            [
+                make_feed(11, "Alpha Feed", 1, "News"),
+                make_feed(12, "Beta Feed", 1, "News"),
+                make_feed(13, "Gamma Feed", 2, "Other"),
+            ]
+        )
+        cache.store_entries(client.entries_data)
+        screen = push_entrylist(application, source)
+        assert application.wait_for_background(2.0)
+        application.execute_command("search Match")
+        assert application.wait_for_background(2.0)
+        assert screen.view == "search"
+        return application, cache, client, screen
+
+    # Named catchup from a search view still catches up the whole feed.
+    app, cache, client, screen = setup(
+        EntrySource.feed_source(make_feed(11, "Alpha Feed", 1, "News"))
+    )
+    try:
+        assert sorted(e["id"] for e in screen.entries) == [1]
+        cache.store_entries(client.entries_data)
+        app.execute_command("catchup Alpha Feed")
+        assert app.confirm_state is not None
+        assert "Catch up feed 'Alpha Feed'?" in app.confirm_state.message
+        app.handle_key(Key("y", "y"))
+        assert app.wait_for_background(2.0)
+        assert ("mark_feed_read", {"feed_id": 11}) in client.calls
+        assert client._entry_ref(2)["status"] == "read"
+        assert client._entry_ref(4)["status"] == "unread"
+        assert client._entry_ref(5)["status"] == "unread"
+    finally:
+        cache.close()
+
+    # Keyword `feed` catches up the whole feed, not just search matches.
+    app, cache, client, screen = setup(
+        EntrySource.feed_source(make_feed(11, "Alpha Feed", 1, "News"))
+    )
+    try:
+        app.execute_command("catchup feed")
+        assert app.confirm_state is not None
+        assert "Catch up feed 'Alpha Feed'?" in app.confirm_state.message
+        app.handle_key(Key("y", "y"))
+        assert app.wait_for_background(2.0)
+        assert ("mark_feed_read", {"feed_id": 11}) in client.calls
+        assert client._entry_ref(2)["status"] == "read"
+        assert client._entry_ref(3)["status"] == "read"
+        assert client._entry_ref(4)["status"] == "unread"
+    finally:
+        cache.close()
+
+    # Keyword `category` catches up the whole category (both feeds in News)
+    # even from a search view, and wrong source kinds report an error.
+    app, cache, client, screen = setup(
+        EntrySource.category_source({"id": 1, "title": "News"})
+    )
+    try:
+        app.execute_command("catchup category")
+        assert app.confirm_state is not None
+        assert "Catch up category 'News'?" in app.confirm_state.message
+        app.handle_key(Key("y", "y"))
+        assert app.wait_for_background(2.0)
+        assert ("mark_category_read", {"category_id": 1}) in client.calls
+        assert client._entry_ref(2)["status"] == "read"
+        assert client._entry_ref(4)["status"] == "read"
+        assert client._entry_ref(5)["status"] == "unread"
+
+        app.execute_command("catchup feed")
+        assert app.status_error is True
+        assert "not a feed" in app.status_line()[0]
+    finally:
+        cache.close()
+
+    app, cache, client, screen = setup(
+        EntrySource.feed_source(make_feed(11, "Alpha Feed", 1, "News"))
+    )
+    try:
+        app.execute_command("catchup category")
+        assert app.status_error is True
+        assert "not a category" in app.status_line()[0]
     finally:
         cache.close()

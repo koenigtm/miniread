@@ -48,18 +48,24 @@ server.
 
 * **Feed list** — collapsible categories and feeds with unread
   counters, like slrn's group buffer (categories start collapsed;
-  `SPACE` toggles and `TAB` hides read rows).  Sort feeds within each
-  category (`o` cycles title/unread/last-checked, `S` reverses),
-  refresh individual feeds/categories or everything, jump into a feed
-  or whole category, import/export OPML, catch up (mark all read).
+  `SPACE` toggles and `TAB` hides categories and feeds with no unread
+  entries).  Sort feeds within each category (`o` cycles
+  title/unread/last-checked and selects that order's default
+  direction, `S` reverses), refresh individual feeds/categories or
+  everything, reload from the server (`L`/`F5`), jump into a feed or
+  whole category, import/export OPML, catch up (mark all read), and
+  bulk mark a feed or category unread (`U`).
 * **Entry list** — dense one-line-per-article view with slrn-style
-  flags (`N` unread, `*` starred, `-` read), sortable and filterable
-  (unread only, starred only, search results), with bulk catch-up and
-  mark-unread actions.
+  flags (`N` unread, `*` starred, `-` read, `d` read and marked in
+  this session), sortable and filterable (unread only, starred only,
+  search results that preserve the active filters), with bulk catch-up
+  and mark-unread actions, refresh (`R`) and reload (`L`/`F5`).
 * **Article view** — text pager with follow-up navigation: next/previous
-  entry or unread entry (`n`/`p`, `]`/`[`), next/previous feed with
-  unread entries (`N`/`P`), direct search (`/`), and jump back to the
-  list.  Opening entries in an external browser is one key away (`v`).
+  entry or unread entry (`n`/`p`, `]`/`[`; unread navigation loads
+  further pages as needed), next/previous feed with unread entries
+  (`N`/`P`), direct search (`/`, same as `:search`), refresh (`R`),
+  catch-up (`c`), and jump back to the list.  Opening entries in an
+  external browser is one key away (`v`).
 * **Help screen** — context-sensitive keybinding overview (`?`), like
   mutt.
 * **Status/command line** — a mutt-style bottom line for progress
@@ -90,6 +96,7 @@ miniread
 │   ├── feedlist.py   the group-buffer screen and feed management
 │   ├── entrylist.py  the article-list screen
 │   ├── article.py    the pager
+│   ├── ordering.py   shared sort and feed-ordering rules
 │   └── help.py       live keybinding/macro help screen
 ├── app.py         screen stack, command prompt, jobs and shared state
 └── main.py        entry point, command line dispatch
@@ -213,25 +220,35 @@ feed_sort_direction = asc
 entry_page_size = 100
 
 [keybindings]
-# screen.action = key1, key2
-entrylist.open = o, RET
+# screen.action = key1, key2 (action IDs are shown in help)
+entrylist.open = l, RET
 
 [macros]
 # trigger key sequence = comma-separated key names
 gN = ENTER, m
 ```
 
-`sort_order` accepts `published_at`, `updated_at` or `title` (the entry
-list also offers the local-only `unread` order and `:sort`); the
-user-facing `updated_at` name is mapped to Miniflux's server-side
-`changed_at` order parameter.  `feed_sort_order` accepts `title`,
-`unread` or `checked_at` (default `title`, direction `asc`); it controls
-the order of feeds within each category on the feed list and can be
-adjusted interactively with `o`/`S` or `:sort`.  Keybinding key names are comma-separated.
-Macro option names are case-sensitive per-character key sequences (for
-example `gN` is the sequence `g`, then `N`), and each macro expands to a
-comma-separated list of key names.  Macros and custom bindings appear in
-the live help screen (`?`).
+`sort_order` accepts `published_at`, `updated_at`, `title` or `unread`
+(the last is local-only); the user-facing `updated_at` name is mapped to
+Miniflux's server-side `changed_at` order parameter.  `feed_sort_order`
+accepts `title`, `unread` or `checked_at` (default `title`, direction
+`asc`); it controls the order of feeds within each category on the feed
+list and the feed order used by `N`/`P` on the entry list and article
+pager.  On both lists `o` selects that order's natural default
+direction (`title` ascending; `unread`, `checked_at`, `published_at`
+and `updated_at` descending), `S` reverses only the direction, and
+`:sort ORDER [asc|desc]` defaults to the order's natural direction.
+`:sort` accepts common aliases: on the feed list `title`/`name`/`feed`,
+`unread`, and `checked_at`/`checked`/`age`/`updated_at`/`updated`; on
+the entry list `published_at`/`published`,
+`updated_at`/`updated`/`changed_at`/`changed`, `title`/`name`/`feed`,
+and `unread`.  Keybinding key names are comma-separated; duplicates or
+conflicts between screen and global bindings are rejected at startup,
+and action identifiers are shown in the live help screen along with
+each screen's own bindings and `[macros]` expansions (including the
+help screen's own overrides).  Macro option names are case-sensitive
+per-character key sequences (for example `gN` is the sequence `g`, then
+`N`), and each macro expands to a comma-separated list of key names.
 
 The API token is generated in the Miniflux web UI
 (*Settings → API keys*); miniread never asks for your login password.

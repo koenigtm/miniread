@@ -89,7 +89,7 @@ def test_parse_all_documented_options(tmp_path: Path) -> None:
 
         [keybindings]
         # screen.action = key1, key2
-        entrylist.open = o, RET
+        entrylist.open = l, RET
         feedlist.refresh = R
         entrylist.mark_read = m , r
         """,
@@ -114,7 +114,7 @@ def test_parse_all_documented_options(tmp_path: Path) -> None:
     assert config.rendering.text_width == 88
     assert config.rendering.html_renderer == "w3m -dump -T text/html %s"
     assert config.keybindings == {
-        "entrylist.open": ["o", "RET"],
+        "entrylist.open": ["l", "RET"],
         "feedlist.refresh": ["R"],
         "entrylist.mark_read": ["m", "r"],
     }
@@ -157,7 +157,7 @@ def test_other_config_options_remain_case_insensitive_with_macros(
         BROWSER = firefox %u
 
         [keybindings]
-        EntryList.Open = o, RET
+        EntryList.Open = l, RET
 
         [macros]
         gN = ENTER, m
@@ -170,7 +170,7 @@ def test_other_config_options_remain_case_insensitive_with_macros(
     assert config.server.url == "https://case.example"
     assert config.server.timeout == 9
     assert config.reading.browser == "firefox %u"
-    assert config.keybindings == {"entrylist.open": ["o", "RET"]}
+    assert config.keybindings == {"entrylist.open": ["l", "RET"]}
     assert config.macros == {"gN": ["ENTER", "m"]}
 
 

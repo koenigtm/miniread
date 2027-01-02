@@ -169,9 +169,110 @@ class FakeClient:
             },
         }
 
+    def add_entry(
+        self,
+        entry_id: int,
+        feed_id: int,
+        *,
+        status: str = "read",
+        category_id: int | None = None,
+    ) -> dict[str, Any]:
+        if category_id is None:
+            feed = self._feed_by_id(feed_id)
+            if feed is not None:
+                nested = feed.get("category")
+                if isinstance(nested, dict):
+                    category_id = nested.get("id")
+                else:
+                    category_id = feed.get("category_id")
+        entry = {
+            "id": entry_id,
+            "feed_id": feed_id,
+            "category_id": category_id,
+            "status": status,
+            "title": f"Entry {entry_id}",
+        }
+        self.entries[entry_id] = entry
+        return entry
+
+    def _entry_category_id(self, entry: dict[str, Any]) -> Any:
+        if entry.get("category_id") is not None:
+            return entry.get("category_id")
+        feed = self._feed_by_id(entry.get("feed_id"))
+        if feed is None:
+            return None
+        nested = feed.get("category")
+        if isinstance(nested, dict):
+            return nested.get("id")
+        return feed.get("category_id")
+
+    def _entries_page(
+        self, entries: list[dict[str, Any]], kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
+        status = kwargs.get("status")
+        if status is not None:
+            if isinstance(status, (list, tuple, set)):
+                wanted = {str(value) for value in status}
+                entries = [
+                    entry
+                    for entry in entries
+                    if str(entry.get("status")) in wanted
+                ]
+            else:
+                entries = [
+                    entry for entry in entries if entry.get("status") == status
+                ]
+        total = len(entries)
+        offset = int(kwargs.get("offset") or 0)
+        limit = kwargs.get("limit")
+        if limit is not None:
+            entries = entries[offset : offset + int(limit)]
+        else:
+            entries = entries[offset:]
+        return {
+            "entries": [dict(entry) for entry in entries],
+            "total": total,
+        }
+
     def category_entries(self, category_id: int, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("category_entries", (category_id, dict(kwargs))))
-        return {"entries": [], "total": 0}
+        matching = [
+            entry
+            for entry in self.entries.values()
+            if self._entry_category_id(entry) == category_id
+        ]
+        return self._entries_page(matching, kwargs)
+
+    def feed_entries(self, feed_id: int, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("feed_entries", (feed_id, dict(kwargs))))
+        matching = [
+            entry
+            for entry in self.entries.values()
+            if int(entry.get("feed_id", 0)) == int(feed_id)
+        ]
+        return self._entries_page(matching, kwargs)
+
+    def set_entries_status(self, entry_ids: Any, status: str) -> None:
+        ids = [int(entry_id) for entry_id in entry_ids]
+        self.calls.append(("set_entries_status", (ids, status)))
+        for entry_id in ids:
+            entry = self.entries.get(entry_id)
+            if entry is None:
+                continue
+            old = entry.get("status")
+            entry["status"] = status
+            if old == status:
+                continue
+            feed_id = entry.get("feed_id")
+            if feed_id is None:
+                continue
+            key = str(feed_id)
+            current = int(self.unreads.get(key, 0))
+            if status == "unread" and old != "unread":
+                current += 1
+            elif old == "unread" and status != "unread":
+                current -= 1
+            self.unreads[key] = max(0, current)
 
     def refresh_all_feeds(self) -> None:
         self.calls.append(("refresh_all", None))
@@ -196,7 +297,12 @@ class FakeClient:
     def mark_category_read(self, category_id: int) -> None:
         self.calls.append(("mark_category_read", category_id))
         for feed in self.feeds_data:
-            if feed["category"]["id"] == category_id:
+            nested = feed.get("category")
+            if isinstance(nested, dict):
+                feed_category_id = nested.get("id")
+            else:
+                feed_category_id = feed.get("category_id")
+            if feed_category_id == category_id:
                 self.unreads[str(feed["id"])] = 0
 
     def me(self) -> dict[str, Any]:
@@ -1726,6 +1832,399 @@ def test_resize_rebuilds_rows_and_keeps_selection() -> None:
         assert screen._last_width == 40
         assert all(len(row.text) <= 40 for row in screen.list.items)
         assert screen.rows[screen.list.cursor].key == selected
+    finally:
+        cache.close()
+
+
+def test_feedlist_bindings_mark_unread_and_collapse_wording() -> None:
+    bindings = {b.action: b for b in FeedListScreen.default_bindings}
+    assert bindings["mark_unread"].keys == ("U",)
+    assert "selected feed or category" in bindings["mark_unread"].description
+    assert "on a feed" in bindings["toggle_collapse"].description
+    assert "parent" in bindings["toggle_collapse"].description
+    assert "cursor" in bindings["toggle_collapse"].description
+
+
+def test_catchup_keyword_validates_selected_row_kind_and_named_agreement() -> None:
+    client = FakeClient()
+    application, cache = make_app(client)
+    try:
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        application.handle_key(Key("SPACE", " "))  # Expand All
+        application.handle_key(Key("DOWN"))
+        assert screen.rows[screen.list.cursor].title == "Alpha Feed"
+        client.calls.clear()
+
+        # `:catchup category` on a feed row is rejected without an API call.
+        application.execute_command("catchup category")
+        assert application.status_error is True
+        assert "catchup: select a category" in application.status_line()[0]
+        assert application.confirm_state is None
+        assert not any(
+            name in ("mark_feed_read", "mark_category_read")
+            for name, _args in client.calls
+        )
+
+        # `:catchup feed` on a feed row selects the whole feed.
+        application.execute_command("catchup feed")
+        assert application.confirm_state is not None
+        assert "Catch up feed 'Alpha Feed'" in application.status_line()[0]
+        application.handle_key(Key("n", "n"))
+
+        # Arrow up to the All category row; `:catchup feed` is rejected.
+        application.handle_key(Key("UP"))
+        assert screen.rows[screen.list.cursor].title == "All"
+        application.execute_command("catchup feed")
+        assert application.status_error is True
+        assert "catchup: select a feed" in application.status_line()[0]
+        assert application.confirm_state is None
+        assert not any(
+            name in ("mark_feed_read", "mark_category_read")
+            for name, _args in client.calls
+        )
+
+        # `:catchup category` on a category row selects the whole category.
+        application.execute_command("catchup category")
+        assert application.confirm_state is not None
+        assert "Catch up category 'All'" in application.status_line()[0]
+        application.handle_key(Key("n", "n"))
+
+        # Named feed and category commands agree with keyword commands.
+        client.calls.clear()
+        application.execute_command("catchup 11")
+        assert application.confirm_state is not None
+        assert "Catch up feed 'Alpha Feed'" in application.status_line()[0]
+        application.handle_key(Key("y", "y"))
+        assert application.wait_for_background(2.0)
+        assert ("mark_feed_read", 11) in client.calls
+        assert ("mark_category_read", 11) not in client.calls
+
+        client.calls.clear()
+        application.execute_command("catchup Tech")
+        assert application.confirm_state is not None
+        assert "Catch up category 'Tech'" in application.status_line()[0]
+        application.handle_key(Key("y", "y"))
+        assert application.wait_for_background(2.0)
+        assert ("mark_category_read", 2) in client.calls
+        assert not any(name == "mark_feed_read" for name, _args in client.calls)
+    finally:
+        cache.close()
+
+
+def test_feedlist_sort_aliases_and_omitted_direction_defaults() -> None:
+    client = FakeClient()
+    application, cache = make_app(client)
+    try:
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        client.calls.clear()
+
+        application.execute_command("sort unread")
+        assert screen.order == "unread"
+        assert screen.direction == "desc"
+        application.handle_key(Key("S", "S"))
+        assert screen.direction == "asc"
+        # An omitted direction resets to the order's default, not the old one.
+        application.execute_command("sort unread")
+        assert screen.order == "unread"
+        assert screen.direction == "desc"
+
+        for alias in ("checked", "age", "updated_at", "updated"):
+            application.execute_command(f"sort {alias} asc")
+            assert screen.order == "checked_at"
+            assert screen.direction == "asc"
+        application.execute_command("sort checked_at")
+        assert screen.order == "checked_at"
+        assert screen.direction == "desc"
+
+        for alias in ("title", "name", "feed"):
+            application.execute_command(f"sort {alias}")
+            assert screen.order == "title"
+            assert screen.direction == "asc"
+
+        application.execute_command("sort")
+        assert application.status_error is True
+        assert "sort: expected ORDER [asc|desc]" in application.status_line()[0]
+        application.execute_command("sort nope")
+        assert application.status_error is True
+        assert "sort: invalid order 'nope'" in application.status_line()[0]
+        application.execute_command("sort title sideways")
+        assert application.status_error is True
+        assert "sort: invalid direction 'sideways'" in application.status_line()[0]
+    finally:
+        cache.close()
+
+
+def test_mark_unread_feed_confirmation_batches_and_cache() -> None:
+    client = FakeClient()
+    client.unreads["11"] = 0
+    for index in range(1005):
+        client.add_entry(11000 + index, 11, status="read")
+    application, cache = make_app(client)
+    try:
+        for index in range(1005):
+            cache.store_entry(
+                {
+                    "id": 11000 + index,
+                    "feed_id": 11,
+                    "category_id": 1,
+                    "status": "read",
+                    "title": f"Read entry {index}",
+                }
+            )
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        application.handle_key(Key("SPACE", " "))  # Expand All
+        application.handle_key(Key("DOWN"))
+        assert screen.rows[screen.list.cursor].title == "Alpha Feed"
+        client.calls.clear()
+
+        application.handle_key(Key("U", "U"))
+        assert application.confirm_state is not None
+        assert (
+            "Mark all entries in feed 'Alpha Feed' unread?"
+            in application.status_line()[0]
+        )
+        assert application.status_line()[0].endswith("[y/N]")
+        assert not any(
+            name in ("feed_entries", "set_entries_status")
+            for name, _args in client.calls
+        )
+        application.handle_key(Key("y", "y"))
+        assert application.wait_for_background(2.0)
+
+        page_calls = [
+            args for name, args in client.calls if name == "feed_entries"
+        ]
+        assert page_calls == [
+            (11, {"status": "read", "limit": 1000, "offset": 0}),
+            (11, {"status": "read", "limit": 1000, "offset": 1000}),
+        ]
+        status_calls = [
+            args
+            for name, args in client.calls
+            if name == "set_entries_status"
+        ]
+        assert [len(ids) for ids, _status in status_calls] == [1000, 5]
+        assert all(status == "unread" for _ids, status in status_calls)
+        assert all(
+            entry["status"] == "unread" for entry in client.entries.values()
+        )
+        assert cache.entries(feed_id=11, status="read") == []
+        assert len(cache.entries(feed_id=11, status="unread")) == 1005
+        assert screen.feed_unread.get(11) == 1005
+        assert (
+            application.status_message
+            == "Marked 1005 entries unread in Alpha Feed"
+        )
+    finally:
+        cache.close()
+
+
+def test_mark_unread_category_confirmation_and_empty_case() -> None:
+    client = FakeClient()
+    client.unreads["13"] = 0
+    for index in range(3):
+        client.add_entry(13000 + index, 13, status="read")
+    application, cache = make_app(client)
+    try:
+        for index in range(3):
+            cache.store_entry(
+                {
+                    "id": 13000 + index,
+                    "feed_id": 13,
+                    "category_id": 2,
+                    "status": "read",
+                    "title": f"Tech read {index}",
+                }
+            )
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        application.handle_key(Key("2", "2"))  # Tech category row
+        assert screen.rows[screen.list.cursor].title == "Tech"
+        client.calls.clear()
+
+        application.handle_key(Key("U", "U"))
+        assert application.confirm_state is not None
+        assert (
+            "Mark all entries in category 'Tech' unread?"
+            in application.status_line()[0]
+        )
+        application.handle_key(Key("y", "y"))
+        assert application.wait_for_background(2.0)
+
+        page_calls = [
+            args for name, args in client.calls if name == "category_entries"
+        ]
+        assert page_calls == [(2, {"status": "read", "limit": 1000, "offset": 0})]
+        status_calls = [
+            args
+            for name, args in client.calls
+            if name == "set_entries_status"
+        ]
+        assert len(status_calls) == 1
+        ids, status = status_calls[0]
+        assert sorted(ids) == [13000, 13001, 13002]
+        assert status == "unread"
+        assert all(
+            cache.entry(entry_id)["status"] == "unread"
+            for entry_id in (13000, 13001, 13002)
+        )
+        assert screen.feed_unread.get(13) == 3
+        assert application.status_message == "Marked 3 entries unread in Tech"
+
+        # Feed with no read entries reports a no-op and skips batch updates.
+        application.handle_key(Key("1", "1"))
+        application.handle_key(Key("SPACE", " "))
+        application.handle_key(Key("DOWN"))
+        assert screen.rows[screen.list.cursor].title == "Alpha Feed"
+        client.calls.clear()
+        application.handle_key(Key("U", "U"))
+        assert application.confirm_state is not None
+        application.handle_key(Key("y", "y"))
+        assert application.wait_for_background(2.0)
+        assert not any(
+            name == "set_entries_status" for name, _args in client.calls
+        )
+        assert application.status_message == "No read entries in Alpha Feed"
+    finally:
+        cache.close()
+
+
+def test_mark_unread_respects_confirm_catchup_false() -> None:
+    client = FakeClient()
+    client.unreads["11"] = 0
+    client.add_entry(1100, 11, status="read")
+    config = Config(behaviour=BehaviourConfig(confirm_catchup=False))
+    application, cache = make_app(client, config)
+    try:
+        cache.store_entry(
+            {
+                "id": 1100,
+                "feed_id": 11,
+                "category_id": 1,
+                "status": "read",
+                "title": "Read one",
+            }
+        )
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        application.handle_key(Key("SPACE", " "))
+        application.handle_key(Key("DOWN"))
+        application.handle_key(Key("U", "U"))
+        assert application.confirm_state is None
+        assert application.wait_for_background(2.0)
+        assert any(
+            name == "set_entries_status" for name, _args in client.calls
+        )
+        assert screen.feed_unread.get(11) == 1
+        assert application.status_message == "Marked 1 entries unread in Alpha Feed"
+    finally:
+        cache.close()
+
+
+def test_uncategorized_placeholder_guards_catchup_rename_and_mark_unread() -> None:
+    client = FakeClient()
+    client.categories_data = [{"id": 1, "title": "All"}]
+    client.feeds_data = [
+        {
+            "id": 21,
+            "title": "Orphan Feed",
+            "category_id": None,
+            "checked_at": "2026-12-19T11:00:00Z",
+            "parsing_error_count": 0,
+            "parsing_error_message": "",
+        }
+    ]
+    client.unreads = {"21": 2}
+    application, cache = make_app(client)
+    try:
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        assert [row.title for row in screen.rows] == ["All", "Uncategorized"]
+        application.handle_key(Key("DOWN"))
+        selected = screen.rows[screen.list.cursor]
+        assert selected.kind == "category"
+        assert selected.category.get("id") is None
+        client.calls.clear()
+
+        application.handle_key(Key("c", "c"))
+        assert application.status_error is True
+        assert (
+            "Cannot catch up an uncategorized placeholder"
+            in application.status_line()[0]
+        )
+        assert application.confirm_state is None
+
+        application.execute_command("catchup category")
+        assert application.status_error is True
+        assert (
+            "Cannot catch up an uncategorized placeholder"
+            in application.status_line()[0]
+        )
+        assert application.confirm_state is None
+
+        application.execute_command("catchup Uncategorized")
+        assert application.status_error is True
+        assert (
+            "Cannot catch up an uncategorized placeholder"
+            in application.status_line()[0]
+        )
+        assert application.confirm_state is None
+
+        application.handle_key(Key("e", "e"))
+        assert application.status_error is True
+        assert (
+            "Cannot rename an uncategorized placeholder"
+            in application.status_line()[0]
+        )
+        assert application.prompt is None
+
+        application.handle_key(Key("U", "U"))
+        assert application.status_error is True
+        assert (
+            "Cannot mark an uncategorized placeholder unread"
+            in application.status_line()[0]
+        )
+        assert application.confirm_state is None
+
+        forbidden = {
+            "mark_feed_read",
+            "mark_category_read",
+            "mark_user_as_read",
+            "update_category",
+            "update_feed",
+            "set_entries_status",
+            "feed_entries",
+            "category_entries",
+        }
+        assert [
+            call for call in client.calls if call[0] in forbidden
+        ] == []
+    finally:
+        cache.close()
+
+
+def test_jump_category_respects_non_digit_keybinding_overrides() -> None:
+    client = FakeClient()
+    config = Config(keybindings={"feedlist.jump_category": ["z", "Z"]})
+    application, cache = make_app(client, config)
+    try:
+        screen = FeedListScreen(application)
+        application.push_screen(screen)
+        assert application.wait_for_background(2.0)
+        assert screen.rows[screen.list.cursor].title == "All"
+        application.handle_key(Key("Z", "Z"))
+        assert screen.rows[screen.list.cursor].title == "Tech"
+        application.handle_key(Key("z", "z"))
+        assert screen.rows[screen.list.cursor].title == "All"
     finally:
         cache.close()
 

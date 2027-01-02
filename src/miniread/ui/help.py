@@ -5,7 +5,7 @@ from __future__ import annotations
 import curses
 from typing import Any
 
-from ..app import Binding, Screen
+from ..app import App, Binding, Screen
 from ..tui.draw import ListRow, ScrollableList, clip_text
 from ..tui.input import Key
 
@@ -16,17 +16,58 @@ def build_help_lines(
     app: Any,
     screen: Screen | None,
     width: int = 80,
+    *,
+    extra_screens: tuple[Screen, ...] | list[Screen] = (),
 ) -> list[ListRow]:
     """Build help rows from ``app.binding_sections(screen)``."""
     rows: list[ListRow] = []
-    sections = app.binding_sections(screen)
+    if extra_screens:
+        try:
+            sections = app.binding_sections(screen, extra_screens=extra_screens)
+        except TypeError:
+            sections = app.binding_sections(screen)
+    else:
+        sections = app.binding_sections(screen)
+
+    qualifiers: list[str | None] = []
+    if isinstance(app, App):
+        qualifiers.append("global")
+        if screen is not None:
+            qualifiers.append(screen.name)
+        qualifiers.extend(extra.name for extra in extra_screens)
+
     for section_index, (title, entries) in enumerate(sections):
         if section_index:
             rows.append(ListRow(""))
         rows.append(ListRow(title, curses.A_BOLD))
-        key_width = max((len(keys) for keys, _ in entries), default=0)
-        for keys, description in entries:
-            line = f"  {keys.ljust(key_width)}  {description}"
+        normalized: list[tuple[str, str, str]] = []
+        for entry in entries:
+            if len(entry) >= 3:
+                keys, action, description = entry[0], entry[1], entry[2]
+            else:
+                keys, description = entry[0], entry[1]
+                action = ""
+            action_text = str(action)
+            qualifier = (
+                qualifiers[section_index]
+                if section_index < len(qualifiers)
+                else None
+            )
+            if qualifier and action_text and action_text != "macro":
+                action_text = f"{qualifier}.{action_text}"
+            normalized.append((str(keys), action_text, str(description)))
+        key_width = max((len(keys) for keys, _, _ in normalized), default=0)
+        action_width = max(
+            (len(action) for _, action, _ in normalized), default=0
+        )
+        for keys, action, description in normalized:
+            if action_width:
+                line = (
+                    f"  {keys.ljust(key_width)}  "
+                    f"{action.ljust(action_width)}  {description}"
+                )
+            else:
+                line = f"  {keys.ljust(key_width)}  {description}"
             rows.append(ListRow(clip_text(line, max(1, int(width)))))
     if not rows:
         rows.append(ListRow("  (no keybindings)"))
@@ -88,7 +129,14 @@ class HelpScreen(Screen):
         width = max(1, int(width))
         self._last_width = width
         cursor = self.list.cursor
-        self.list.set_items(build_help_lines(self.app, self.parent, width))
+        self.list.set_items(
+            build_help_lines(
+                self.app,
+                self.parent,
+                width,
+                extra_screens=(self,),
+            )
+        )
         if self.list.items:
             self.list.set_items(
                 self.list.items,

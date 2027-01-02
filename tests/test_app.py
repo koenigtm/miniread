@@ -222,7 +222,7 @@ def test_resize_handling_calls_terminal_frame_and_screen(app: App) -> None:
 
 
 def test_config_keybinding_override_and_live_help(app: App) -> None:
-    config = Config(keybindings={"feedlist.refresh": ["z", "RET"]})
+    config = Config(keybindings={"feedlist.refresh": ["z", "F2"]})
     cache = Cache(":memory:")
     try:
         class MinimalClient:
@@ -254,8 +254,16 @@ def test_config_keybinding_override_and_live_help(app: App) -> None:
 
         lines = [row.text for row in build_help_lines(custom_app, help_screen.parent)]
         joined = "\n".join(lines)
-        assert "z, ENTER   Refresh all feeds (background)" in joined
-        assert not any(line.strip().startswith("R  Refresh all feeds") for line in lines)
+        refresh_line = next(
+            line for line in lines if "feedlist.refresh" in line
+        )
+        assert "z, F2" in refresh_line
+        assert "Refresh all feeds (background)" in refresh_line
+        assert not any(
+            line.strip().startswith("R")
+            and "Refresh all feeds" in line
+            for line in lines
+        )
         assert "Global keys" in joined
         assert "Show help for this screen" in joined
         assert "Q" in joined
@@ -273,6 +281,79 @@ def test_invalid_keybinding_config_rejected() -> None:
         with pytest.raises(ConfigError) as excinfo:
             App(Config(keybindings={"feedlist.refresh": ["NOTAKEY"]}), object(), cache)
         assert "unknown key name" in str(excinfo.value)
+    finally:
+        cache.close()
+
+
+def test_keybinding_conflict_and_duplicate_validation_rejects_bad_configs() -> None:
+    cases = [
+        (
+            {"entrylist.open": ["o", "RET"]},
+            ("duplicate", "o", "open", "cycle_order"),
+        ),
+        (
+            {"feedlist.refresh": ["q"]},
+            ("conflict", "q", "feedlist.refresh", "back"),
+        ),
+        (
+            {"feedlist.refresh": ["j"]},
+            ("duplicate", "j", "down", "refresh"),
+        ),
+        (
+            {"feedlist.refresh": ["z", "z"]},
+            ("duplicate", "z", "refresh"),
+        ),
+        (
+            {"global.quit": ["q"]},
+            ("duplicate", "q", "back", "quit"),
+        ),
+        (
+            {"error.continue_cache": ["q"]},
+            ("conflict", "error.continue_cache", "q", "back"),
+        ),
+    ]
+    for keybindings, fragments in cases:
+        cache = Cache(":memory:")
+        try:
+            with pytest.raises(ConfigError) as excinfo:
+                App(Config(keybindings=keybindings), object(), cache)
+            message = str(excinfo.value)
+            lowered = message.lower()
+            assert "conflict" in lowered or "duplicate" in lowered
+            assert "[keybindings]" in message
+            for fragment in fragments:
+                assert fragment in message
+        finally:
+            cache.close()
+
+
+def test_valid_keybinding_overrides_are_accepted() -> None:
+    from miniread.ui.entrylist import EntryListScreen
+    from miniread.ui.feedlist import FeedListScreen
+
+    cache = Cache(":memory:")
+    try:
+        config = Config(
+            keybindings={
+                "feedlist.refresh": ["z"],
+                "entrylist.open": ["l", "RET"],
+            }
+        )
+        application = App(config, object(), cache)
+        feed_bindings = {
+            binding.action: binding.keys
+            for binding in application._effective_for(
+                "feedlist", FeedListScreen.default_bindings
+            )
+        }
+        entry_bindings = {
+            binding.action: binding.keys
+            for binding in application._effective_for(
+                "entrylist", EntryListScreen.default_bindings
+            )
+        }
+        assert feed_bindings["refresh"] == ("z",)
+        assert entry_bindings["open"] == ("l", "ENTER")
     finally:
         cache.close()
 
@@ -466,11 +547,105 @@ def test_error_choice_screen_actions() -> None:
         rendered = "\n".join(row.text for row in error_screen._list.items)
         assert "connection refused" in rendered
         assert "[y] Work from cache" in rendered
+        assert "[n] Quit" in rendered
+        assert application.status_line()[0] == "y work from cache — n quit"
         application.handle_key(Key("y", "y"))
         assert continued == ["cache"]
         assert application.current is screen
     finally:
         cache.close()
+
+
+def test_error_choice_modal_blocks_global_keys_and_macros() -> None:
+    cache = Cache(":memory:")
+    try:
+        application = App(Config(macros={"z": ["y"]}), object(), cache)
+        parent = DummyScreen(application)
+        application.push_screen(parent)
+        continued: list[str] = []
+        error_screen = ErrorChoiceScreen(
+            application,
+            "offline",
+            on_continue=lambda: continued.append("cache"),
+        )
+        application.push_screen(error_screen)
+        for key in (
+            Key("q", "q"),
+            Key("BACKSPACE"),
+            Key("?", "?"),
+            Key(":", ":"),
+            Key("z", "z"),
+        ):
+            assert application.handle_key(key) is False
+            assert application.current is error_screen
+            assert application.prompt is None
+            assert application.running is True
+            assert continued == []
+        # Q remains bound to discard_quit on the error screen.
+        assert application.handle_key(Key("Q", "Q")) is True
+        assert application.running is False
+    finally:
+        cache.close()
+
+
+def test_error_choice_rebound_keys_update_labels_and_dispatch() -> None:
+    cache = Cache(":memory:")
+    try:
+        config = Config(
+            keybindings={
+                "error.continue_cache": ["c"],
+                "error.discard_quit": ["x"],
+            }
+        )
+        application = App(config, object(), cache)
+        parent = DummyScreen(application)
+        application.push_screen(parent)
+        continued: list[str] = []
+        error_screen = ErrorChoiceScreen(
+            application,
+            "offline",
+            on_continue=lambda: continued.append("cache"),
+        )
+        application.push_screen(error_screen)
+        frame = FakeFrame()
+        application.frame = frame
+        application.render()
+        rendered = "\n".join(row.text for row in error_screen._list.items)
+        assert "[c] Work from cache" in rendered
+        assert "[x] Quit" in rendered
+        assert "[y] Work from cache" not in rendered
+        assert application.status_line()[0] == "c work from cache — x quit"
+        assert application.handle_key(Key("c", "c")) is True
+        assert continued == ["cache"]
+        assert application.current is parent
+    finally:
+        cache.close()
+
+
+def test_browser_command_preserves_quotes_and_rejects_malformed(app: App) -> None:
+    app.execute_command(':browser "/path/with spaces/browser" %u')
+    assert app.browser_command == '"/path/with spaces/browser" %u'
+    assert app.status_error is False
+    assert (
+        app.status_message
+        == 'Browser command: "/path/with spaces/browser" %u'
+    )
+
+    # No arguments shows the current template without changing it.
+    app.execute_command("browser")
+    assert app.browser_command == '"/path/with spaces/browser" %u'
+    assert (
+        app.status_message
+        == 'Browser command: "/path/with spaces/browser" %u'
+    )
+
+    # Leading whitespace after the command is stripped; inner spacing is kept.
+    app.execute_command('browser    "/other path/browser"   --new %u')
+    assert app.browser_command == '"/other path/browser"   --new %u'
+
+    app.execute_command('browser "unterminated %u')
+    assert app.status_error is True
+    assert "command:" in app.status_message
 
 
 def test_run_loop_renders_dispatches_resize_and_quits() -> None:
